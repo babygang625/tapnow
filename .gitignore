@@ -1,0 +1,24 @@
+# 凭据和密钥
+**/.env
+agent/config.json
+adb_tools/adb_tool.py.bak
+
+# 不上传的目录
+agent/
+user_query_analysis/
+validate_hypotheses.py
+
+# 用户数据（真实 query / trace）
+evals/output/
+
+# Python 缓存
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Jupyter checkpoints
+**/.ipynb_checkpoints/
