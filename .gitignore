@@ -10,6 +10,14 @@ validate_hypotheses.py
 
 # 用户数据（真实 query / trace）
 evals/output/
+# 每人本地抽样，含真实 query
+labeling/pending/
+# 演示样例，不入仓
+labeling/completed/demo/
+# 预渲染 trace HTML（每人本地生成）
+annotation_tool/data/
+# 飞书 token
+annotation_tool/.lark_config.json
 
 # Python 缓存
 **/__pycache__/
