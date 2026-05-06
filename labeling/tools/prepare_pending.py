@@ -35,11 +35,31 @@ try:
 except Exception:
     pass
 
+import re  # noqa: E402
+
 from adb_tool import query as adb_query  # noqa: E402
 from label_and_profile import (  # noqa: E402
     extract_tool_names, label_O, label_O_primary, label_M, label_S,
 )
-from mvp_eval import _query_has_canvas_ref  # noqa: E402
+
+
+# 内联实现（mvp_eval 在 main 分支不存在，避免依赖）
+_CANVAS_REF_WORDS = [
+    "这张图", "这个图", "这张", "原图", "上图", "画布", "canvas",
+    "这个节点", "这张照片", "这张图片", "图中", "画面中", "图里",
+    "上面这", "刚才那",
+]
+
+
+def _query_has_canvas_ref(q: str) -> bool:
+    """检测 query 是否引用了画布元素（用于区分 Query vs Discuss）。"""
+    if not q:
+        return False
+    if re.search(r"\{\{\s*node_id\s*:[^}]+\}\}", q):
+        return True
+    if re.search(r"(?:image|video|character|scene|audio)-[0-9a-f-]{6,}", q, re.I):
+        return True
+    return any(w in q for w in _CANVAS_REF_WORDS)
 
 
 # ============================================================
