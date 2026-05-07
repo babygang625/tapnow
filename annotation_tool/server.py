@@ -68,6 +68,7 @@ def list_pending_index() -> list[dict]:
             "model_full":      af.get("primary_model_full"),
             "OSM":             osm,
             "first_query":     ctx.get("first_query", ""),
+            "first_query_at":  cw.get("first_query_at"),
             "n_runs":          cw.get("total_runs"),
             "duration_s":      cw.get("total_duration_s"),
             "cost_usd":        cw.get("total_cost_usd"),

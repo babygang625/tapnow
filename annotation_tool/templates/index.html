@@ -174,6 +174,17 @@
       <span class="queue-filter" data-filter="text-query">查询</span>
       <span class="queue-filter" data-filter="aban">abandoned</span>
     </div>
+    <div class="queue-header" style="border-top: 1px solid #f0f0f0; padding: 6px 12px;">
+      <span style="font-size: 11px; color: #888;">排序</span>
+      <select id="sort-select" style="font-size: 11px; padding: 2px 4px;
+              border: 1px solid #ddd; border-radius: 4px; background: #fff;
+              cursor: pointer; flex: 1;">
+        <option value="time_desc">时间 ↓ 最新在前</option>
+        <option value="time_asc">时间 ↑ 最旧在前</option>
+        <option value="todo_first">未标优先</option>
+        <option value="random">随机</option>
+      </select>
+    </div>
     <div id="queue-list"></div>
   </aside>
 
@@ -332,6 +343,7 @@ const state = {
   labeler: localStorage.getItem("labeler") || "",
   pool: [],
   filter: "all",
+  sort: localStorage.getItem("sort") || "time_desc",
   current: null,
   draft: blank(),
   startedAt: null,
@@ -389,13 +401,14 @@ async function loadQueue() {
 }
 
 function renderQueue() {
-  const filtered = filterPool();
-  $list.innerHTML = filtered.map(m => {
+  const list = sortPool(filterPool());
+  $list.innerHTML = list.map(m => {
     const status = m._status || "none";
     const osm = m.OSM ? `${m.OSM.O || "?"}/${m.OSM.S || "?"}/${m.OSM.M || "?"}` : "";
     const aban = m.has_abandoned ? '<span class="qi-warn aban">aban</span>' : "";
     const fail = m.has_failed    ? '<span class="qi-warn fail">fail</span>' : "";
     const isActive = m.conversation_id === state.current ? "active" : "";
+    const date = formatShortDate(m.first_query_at);
     return `
       <div class="queue-item ${isActive}" data-id="${m.conversation_id}">
         <div class="qi-row1">
@@ -405,7 +418,7 @@ function renderQueue() {
           <span class="qi-coord">${escapeHtml(osm)}</span>
         </div>
         <div class="qi-query">${escapeHtml(m.first_query || "")}</div>
-        <div class="qi-meta">runs=${m.n_runs} · ${(m.duration_s || 0).toFixed(0)}s · ${m.primary_model || "?"}</div>
+        <div class="qi-meta">${date ? date + " · " : ""}runs=${m.n_runs} · ${(m.duration_s || 0).toFixed(0)}s · ${m.primary_model || "?"}</div>
       </div>`;
   }).join("");
 }
@@ -420,6 +433,44 @@ function filterPool() {
   });
 }
 
+function sortPool(items) {
+  const s = state.sort || "time_desc";
+  const cp = items.slice();  // 不要 mutate state.pool
+  if (s === "time_desc") {
+    cp.sort((a, b) => (b.first_query_at || "").localeCompare(a.first_query_at || ""));
+  } else if (s === "time_asc") {
+    cp.sort((a, b) => (a.first_query_at || "").localeCompare(b.first_query_at || ""));
+  } else if (s === "todo_first") {
+    cp.sort((a, b) => {
+      const av = a._status ? 1 : 0;
+      const bv = b._status ? 1 : 0;
+      if (av !== bv) return av - bv;  // 未标 (0) 在前
+      // 同状态再按时间倒序
+      return (b.first_query_at || "").localeCompare(a.first_query_at || "");
+    });
+  } else if (s === "random") {
+    // Fisher-Yates shuffle，固定一次（每次切换随机重新洗）
+    if (!state._randomSeed || state._randomSeedFor !== state.pool.length) {
+      state._randomSeed = Math.random();
+      state._randomSeedFor = state.pool.length;
+    }
+    let seed = state._randomSeed;
+    cp.sort(() => {
+      seed = (seed * 9301 + 49297) % 233280;
+      return seed / 233280 - 0.5;
+    });
+  }
+  return cp;
+}
+
+function formatShortDate(iso) {
+  if (!iso) return "";
+  // "2026-05-04 10:57:15.548000" → "5/4"
+  const m = iso.match(/^\d{4}-(\d{2})-(\d{2})/);
+  if (!m) return "";
+  return `${parseInt(m[1])}/${parseInt(m[2])}`;
+}
+
 document.querySelectorAll(".queue-filter").forEach(el => {
   el.addEventListener("click", () => {
     document.querySelectorAll(".queue-filter").forEach(x => x.classList.remove("active"));
@@ -427,6 +478,19 @@ document.querySelectorAll(".queue-filter").forEach(el => {
     state.filter = el.dataset.filter;
     renderQueue();
   });
+});
+
+// 排序 dropdown
+const $sortSelect = document.getElementById("sort-select");
+$sortSelect.value = state.sort;
+$sortSelect.addEventListener("change", () => {
+  state.sort = $sortSelect.value;
+  localStorage.setItem("sort", state.sort);
+  // 切换到随机时清缓存的种子，让用户每次切都重新洗
+  if (state.sort === "random") {
+    state._randomSeed = null;
+  }
+  renderQueue();
 });
 $list.addEventListener("click", e => {
   const it = e.target.closest(".queue-item");
