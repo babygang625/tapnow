@@ -245,20 +245,36 @@ def fetch_node_images(node_ids: list, canvas_id: str) -> dict:
             result[r["node_id"]] = urls
 
     # ── 来源 2：用户上传 / 其他没经过 generation_tasks 的节点 ──
-    # canvas_nodes.id 是纯 UUID（无 image-/video- 前缀），需要先剥前缀
+    # canvas_nodes.id 同样含 image-/video- 前缀（与 node_id 一致），直接拿 nid 查即可。
+    # 兜底：如果表里某些行用纯 UUID 当 id，也试一次剥前缀的版本。
     missing = [nid for nid in node_ids if nid not in result]
     if missing:
-        clean_to_orig = {
-            re.sub(r'^(image|video|character|scene|audio|text)-', '', nid): nid
-            for nid in missing
-        }
-        clean_str = ", ".join(f"'{c}'" for c in list(clean_to_orig.keys())[:30])
+        # 完整 + 剥前缀两组都丢进 IN 子句，谁能命中算谁
+        candidates = set(missing)
+        for nid in missing:
+            stripped = re.sub(r'^(image|video|character|scene|audio|text)-', '', nid)
+            if stripped != nid:
+                candidates.add(stripped)
+        in_str = ", ".join(f"'{c}'" for c in list(candidates)[:60])
         rows = adb_query(
             f"SELECT id, data FROM saas.canvas_nodes "
-            f"WHERE canvas_id = '{canvas_id}' AND id IN ({clean_str})",
-            max_rows=30,
+            f"WHERE canvas_id = '{canvas_id}' AND id IN ({in_str})",
+            max_rows=60,
         )
+        # 建反向索引：怎么把 row.id 映射回原始 missing 里的 nid
         for r in rows:
+            row_id = r["id"]
+            # 1) 直接命中（含前缀）
+            if row_id in missing:
+                target_nid = row_id
+            else:
+                # 2) row.id 是纯 UUID，找带前缀的对应 missing
+                target_nid = next(
+                    (n for n in missing
+                     if re.sub(r'^(image|video|character|scene|audio|text)-', '', n) == row_id),
+                    row_id,
+                )
+
             data = r.get("data")
             if isinstance(data, str):
                 try:
@@ -270,8 +286,7 @@ def fetch_node_images(node_ids: list, canvas_id: str) -> dict:
             # 优先 src，fallback 到 __metadata.url
             url = data.get("src") or (data.get("__metadata") or {}).get("url")
             if url:
-                node_id = clean_to_orig.get(r["id"], r["id"])
-                result[node_id] = [url]
+                result[target_nid] = [url]
 
     return result
 
