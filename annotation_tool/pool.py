@@ -28,15 +28,18 @@ ADB_TOOLS_DIR = REPO_ROOT / "adb_tools"
 EVALS_DIR     = REPO_ROOT / "evals"
 PENDING_DIR   = REPO_ROOT / "labeling" / "pending"
 
-for p in (ADB_TOOLS_DIR, EVALS_DIR):
+for p in (ADB_TOOLS_DIR, EVALS_DIR, HERE):
     sys.path.insert(0, str(p))
 
 from adb_tool import query as adb_query  # noqa: E402
 import render_trace as rt                # noqa: E402
+import db as annot_db                    # noqa: E402  Stage 1: SQLite 写入
 
 DATA_DIR    = Path(__file__).parent / "data"
 TRACES_DIR  = DATA_DIR / "traces"
 TRACES_DIR.mkdir(parents=True, exist_ok=True)
+
+annot_db.init_schema()  # 幂等
 
 
 # ============================================================
@@ -253,19 +256,61 @@ def list_pending_paths(scenario: Optional[str] = None) -> list:
     return sorted(PENDING_DIR.glob("*/*.json"))
 
 
+def _pending_to_conv_data(pending_doc: dict) -> dict:
+    """与 migrate.py 保持一致：把 pending JSON 拍平成 conversations.data。"""
+    af  = pending_doc.get("auto_filled") or {}
+    ctx = pending_doc.get("context_for_labeler") or {}
+    cw  = af.get("conversation_window") or {}
+    osm = af.get("_OSM") or {}
+    return {
+        "canvas_id":          af.get("canvas_id"),
+        "user_id":            af.get("user_id"),
+        "org_id":             af.get("org_id"),
+        "run_ids":            af.get("run_ids") or [],
+        "primary_model":      af.get("primary_model"),
+        "primary_model_full": af.get("primary_model_full"),
+        "scenario":           af.get("scenario_hint"),
+        "OSM":                osm,
+        "first_query_at":     cw.get("first_query_at"),
+        "last_query_at":      cw.get("last_query_at"),
+        "n_runs":             cw.get("total_runs"),
+        "n_user_turns":       cw.get("total_user_turns"),
+        "n_tool_calls":       cw.get("total_tool_calls"),
+        "duration_s":         cw.get("total_duration_s"),
+        "cost_usd":           cw.get("total_cost_usd"),
+        "first_query":        ctx.get("first_query"),
+        "all_queries":        ctx.get("all_queries") or [],
+        "all_tools_called":   ctx.get("all_tools_called") or [],
+        "statuses_per_run":   ctx.get("statuses_per_run") or [],
+        "has_abandoned":      ctx.get("has_abandoned"),
+        "has_failed":         ctx.get("has_failed"),
+        "difficulty_hint":    ctx.get("difficulty_hint"),
+    }
+
+
 def render_one_conversation(pending_path: Path, skip_existing: bool) -> Tuple[str, str]:
     """返回 (conv_id, status)，status ∈ {rendered, skipped, error:<msg>}"""
     pending_doc = json.loads(pending_path.read_text(encoding="utf-8"))
     conv_id = pending_doc["auto_filled"]["conversation_id"]
     out_path = TRACES_DIR / f"{conv_id}.html"
 
+    # 写 conversations 表（即使 trace 已存在也要更新，避免 schema 演进时滞）
+    annot_db.upsert_conversation(
+        conv_id=conv_id,
+        sample_tag="default",
+        data=_pending_to_conv_data(pending_doc),
+    )
+
     if skip_existing and out_path.exists() and out_path.stat().st_size > 1024:
+        # 仍然登记一下 rendered_traces（migrate 之外新加的 conv 走这条路径）
+        annot_db.upsert_rendered_trace(conv_id=conv_id, file_path=str(out_path))
         return conv_id, "skipped"
 
     try:
         runs = fetch_conversation_runs(conv_id)
         html = build_conversation_html(pending_doc, runs)
         out_path.write_text(html, encoding="utf-8")
+        annot_db.upsert_rendered_trace(conv_id=conv_id, file_path=str(out_path))
         return conv_id, "rendered"
     except Exception as e:
         return conv_id, f"error:{e}"

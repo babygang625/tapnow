@@ -22,7 +22,7 @@
 
 - 单位 = 一段 conversation（不是单 run），对齐 Kai 的 SCHEMA.yaml
 - 完全键盘驱动：`j/k` 切换 · `1234` 表态 · `⌘+Enter` 保存并下一条
-- 数据 source-of-truth = 本地文件，飞书表格是只读 mirror
+- 数据 source-of-truth = **本地 SQLite**（`annotation_tool/data/annot.db`），同时兼容写一份 JSON 到 `labeling/completed/<labeler>/` 供 git push 共享
 
 ---
 
@@ -71,7 +71,9 @@ python annotation_tool/pool.py
 - `--conv-id <id>` 只渲染一条
 - `--skip-existing` 已渲染的跳过（增量场景）
 
-产物落到 `annotation_tool/data/traces/<conv_id>.html`，**也在 .gitignore 里**。
+产物：
+- HTML 文件 → `annotation_tool/data/traces/<conv_id>.html`
+- 元数据 → 自动写入 SQLite（conversations + rendered_traces 表）
 
 ### Step 3：起标注服务
 
@@ -80,6 +82,10 @@ python annotation_tool/server.py
 ```
 
 打开 [http://localhost:8765](http://localhost:8765)，填名字（labeler ID），开始标。
+
+> **首次升级到 SQLite 的 PM**：跑一次 `python annotation_tool/migrate.py` 把已有的
+> `labeling/pending/` `labeling/completed/` `data/traces/` 文件一次性导入 SQLite。
+> 跑过一次后续就不用再跑（pool.py 和 server.py 自动维护 DB）。
 
 **键盘速记**
 
@@ -94,15 +100,44 @@ python annotation_tool/server.py
 
 ## 2. 标注结果存在哪
 
-### ① 本地（source of truth，绝对不能删）
+### ① 本地 SQLite（source of truth）
+
+```
+annotation_tool/data/annot.db
+```
+
+4 张表：`conversations` / `labels` / `rendered_traces` / `sampling_jobs`。
+schema 设计见 [`docs/cloud-deployment-plan.md`](../docs/cloud-deployment-plan.md) §2.1。
+
+查数据：
+
+```bash
+# 看各表行数
+python annotation_tool/db.py stats
+
+# SQL 查标了多少
+sqlite3 annotation_tool/data/annot.db \
+    "SELECT labeler_id, COUNT(*) FROM labels GROUP BY labeler_id"
+
+# 拉某场景所有 observation 做 axial coding
+sqlite3 -json annotation_tool/data/annot.db \
+    "SELECT json_extract(l.data, '\$.most_critical_observation') AS obs
+     FROM labels l JOIN conversations c USING (conversation_id)
+     WHERE json_extract(c.data, '\$.scenario') = 'image-edit'"
+```
+
+### ② JSON 兜底（git 共享用）
+
+为方便目前的 git push 协作流程，server.py 保存时**同时**会写一份到：
 
 ```
 labeling/completed/<你的 labeler_id>/<conv_id>.json
 ```
 
-每条标注是独立 JSON 文件，schema 完全对齐 [`labeling/SCHEMA.yaml`](../labeling/SCHEMA.yaml)。
+按 labeler_id 分目录，PM 之间不冲突。**Stage 3 部署到云端后这部分会去掉**——
+届时所有 PM 共享同一个 PostgreSQL，git 共享路径退役。
 
-### ② Git 共享（团队 PM 互相能看到对方标的）
+### ③ Git 共享（团队 PM 互相能看到对方标的）
 
 按 labeler_id 分目录，PM 之间不冲突。**只 commit 自己的**：
 ```bash
