@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canvas Agent Evals 全流程示意</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #f7f8fb;
+    color: #1a1a2e;
+    line-height: 1.65;
+    padding: 32px 16px 80px;
+  }
+  .container { max-width: 1200px; margin: 0 auto; }
+
+  h1 { font-size: 28px; margin-bottom: 6px; letter-spacing: -0.5px; }
+  .subtitle { color: #666; font-size: 14px; margin-bottom: 24px; }
+  h2 { font-size: 22px; margin-top: 56px; margin-bottom: 16px;
+       padding-bottom: 10px; border-bottom: 2px solid #e0e0e0;
+       letter-spacing: -0.3px; }
+  h3 { font-size: 15px; margin-top: 16px; margin-bottom: 10px; }
+
+  .tldr {
+    background: #fff;
+    border-left: 4px solid #3949ab;
+    padding: 16px 20px;
+    border-radius: 0 8px 8px 0;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    margin-bottom: 24px;
+    font-size: 14px;
+  }
+  .tldr strong { color: #3949ab; }
+
+  /* 四阶段 */
+  .phases { display: grid; grid-template-columns: 1fr 18px 1fr 18px 1fr 18px 1fr; gap: 0;
+            margin: 24px 0; align-items: stretch; }
+  .phase-pill { padding: 16px 18px; border-radius: 10px; color: #fff; }
+  .phase-1 { background: linear-gradient(135deg, #3949ab, #5e35b1); }
+  .phase-2 { background: linear-gradient(135deg, #e65100, #ef6c00); }
+  .phase-3 { background: linear-gradient(135deg, #2e7d32, #388e3c); }
+  .phase-4 { background: linear-gradient(135deg, #00838f, #0097a7); }
+  .phase-pill .label { font-size: 11px; text-transform: uppercase;
+                       opacity: 0.85; letter-spacing: 0.5px; margin-bottom: 4px; }
+  .phase-pill .title { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+  .phase-pill .sub { font-size: 12px; opacity: 0.9; }
+  .phase-arrow { display: flex; align-items: center; justify-content: center;
+                 font-size: 22px; color: #aaa; }
+
+  /* 概念阶梯 */
+  .concept-flow {
+    background: #fff;
+    border-radius: 12px;
+    padding: 20px 24px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    margin: 16px 0;
+  }
+  .concept-step {
+    display: grid;
+    grid-template-columns: 200px 1fr 160px;
+    gap: 16px;
+    align-items: center;
+    padding: 14px 0;
+    border-bottom: 1px dashed #e0e0e0;
+  }
+  .concept-step:last-child { border-bottom: none; }
+  .concept-name {
+    font-weight: 700;
+    font-size: 14px;
+  }
+  .concept-name .badge { display: block; font-size: 11px; color: #888;
+                         font-weight: 400; margin-top: 2px; }
+  .concept-example { background: #f5f5f5; border-radius: 6px;
+                     padding: 8px 12px; font-size: 13px; }
+  .concept-example strong { color: #1a1a2e; }
+  .concept-meta { font-size: 12px; color: #666; text-align: right; line-height: 1.5; }
+  .arrow-down { text-align: center; color: #bbb; padding: 4px 0; font-size: 14px;
+                font-family: monospace; }
+  .arrow-down .by { color: #999; font-size: 11px; }
+
+  /* Pipeline 阶段卡片 */
+  .pipeline { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; }
+  .step { background: #fff; border-radius: 10px; padding: 14px 18px;
+          box-shadow: 0 1px 3px rgba(0,0,0,0.05); border-left: 4px solid #ccc; }
+  .step.s1 { border-color: #3949ab; }
+  .step.s2 { border-color: #e65100; }
+  .step.s3 { border-color: #2e7d32; }
+  .step.s4 { border-color: #00838f; }
+  .step-header { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .step-num { color: #fff; border-radius: 50%;
+              width: 22px; height: 22px; display: inline-flex;
+              align-items: center; justify-content: center;
+              font-size: 11px; font-weight: 700; flex-shrink: 0; }
+  .s1 .step-num { background: #3949ab; }
+  .s2 .step-num { background: #e65100; }
+  .s3 .step-num { background: #2e7d32; }
+  .s4 .step-num { background: #00838f; }
+  .step-title { font-weight: 600; font-size: 14px; }
+  .step-desc { color: #444; font-size: 13px; padding-left: 32px; }
+  .step-desc strong { color: #1a1a2e; }
+  .step-meta { font-size: 11px; color: #888; padding-left: 32px;
+               margin-top: 4px; font-family: monospace; }
+
+  /* 完整例子 */
+  .example-section { background: #fffaf0; border: 1px solid #ffe0b2;
+                     border-radius: 10px; padding: 18px 22px; margin: 14px 0; }
+  .example-section h3 { color: #e65100; margin-top: 0; font-size: 15px; }
+  .obs-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px;
+              margin: 10px 0 4px; }
+  .obs-card { background: #fff; padding: 7px 11px; border-radius: 5px;
+              font-size: 12px; line-height: 1.55;
+              border-left: 3px solid #ffb74d; }
+  .obs-card.more { color: #999; font-style: italic; border-left-color: #ddd; }
+  .big-arrow { text-align: center; font-size: 20px; color: #ccc; margin: 6px 0; }
+
+  /* 代码 */
+  pre, code { font-family: 'SF Mono', Menlo, Consolas, monospace; }
+  pre { background: #1e2530; color: #d4dae3; padding: 14px 16px;
+        border-radius: 8px; overflow-x: auto;
+        font-size: 12px; line-height: 1.55; margin: 6px 0; }
+  pre .kw { color: #82aaff; }
+  pre .str { color: #c3e88d; }
+  pre .com { color: #6a7a8a; font-style: italic; }
+  pre .num { color: #f78c6c; }
+  code { background: #eef0f7; padding: 1px 6px; border-radius: 3px;
+         font-size: 12px; color: #283593; }
+
+  /* Kai 对照 */
+  .kai-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px;
+              margin: 16px 0; }
+  .kai-card { background: #fff; border-radius: 10px; padding: 14px 16px;
+              box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+  .kai-card.done { border-top: 4px solid #4caf50; }
+  .kai-card.gap  { border-top: 4px solid #ef5350; }
+  .kai-card.now  { border-top: 4px solid #ff9800; }
+  .kai-card h4 { font-size: 13px; margin-bottom: 8px; }
+  .kai-card.done h4 { color: #2e7d32; }
+  .kai-card.gap  h4 { color: #c62828; }
+  .kai-card.now  h4 { color: #e65100; }
+  .kai-card ul { padding-left: 18px; font-size: 12px; line-height: 1.75; color: #333; }
+  .kai-card ul code { font-size: 11px; }
+
+  .endnote { margin-top: 28px; padding: 16px 20px; background: #fff;
+             border-radius: 8px; font-size: 13px; color: #444;
+             border-left: 4px solid #3949ab; }
+  .endnote strong { color: #3949ab; }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <h1>Canvas Agent Evals 全流程示意</h1>
+  <p class="subtitle">从一句 observation 到上线的 evaluator —— 完整链路 + 概念关系图</p>
+
+  <div class="tldr">
+    <strong>核心逻辑：</strong>所有 evals 都来自<strong>真实 trace 的人工观察</strong>。
+    标注阶段产出 observation；数分聚类成 failure mode；为每个 failure mode 写 evaluator；
+    evaluator 配 fixture 跑在 CI / 生产监控 / 模型对比里。<br>
+    <strong>关键原则：</strong>不要先写 evaluator 再找 case 验证（eval-driven development 反模式），
+    必须从真实失败模式出发。
+  </div>
+
+  <div class="phases">
+    <div class="phase-pill phase-1">
+      <div class="label">阶段 1</div>
+      <div class="title">Error Analysis</div>
+      <div class="sub">抽样 → 标注 → axial coding</div>
+    </div>
+    <div class="phase-arrow">→</div>
+    <div class="phase-pill phase-2">
+      <div class="label">阶段 2</div>
+      <div class="title">构建 Evals</div>
+      <div class="sub">为每个 failure mode 写 evaluator</div>
+    </div>
+    <div class="phase-arrow">→</div>
+    <div class="phase-pill phase-3">
+      <div class="label">阶段 3</div>
+      <div class="title">落地使用</div>
+      <div class="sub">CI / 生产监控 / 模型对比</div>
+    </div>
+    <div class="phase-arrow">→</div>
+    <div class="phase-pill phase-4">
+      <div class="label">阶段 4</div>
+      <div class="title">验证迭代有效性</div>
+      <div class="sub">paired replay 证明改对了</div>
+    </div>
+  </div>
+
+  <h2>四个核心概念的关系</h2>
+  <p style="margin-bottom: 14px; color: #555; font-size: 13px;">
+    从原始数据到能跑的 eval，要经过这 4 个层次的转换。每一层数量都更少、更抽象、更稳定。
+  </p>
+
+  <div class="concept-flow">
+    <div class="concept-step">
+      <div class="concept-name">真实 trace
+        <span class="badge">原始数据</span>
+      </div>
+      <div class="concept-example">从 ADB 抽样的 conversation。一段对话 = 一条 trace（含 query / canvas / agent 行为）</div>
+      <div class="concept-meta">每场景 60 条<br>共 300 条候选</div>
+    </div>
+    <div class="arrow-down">▼ <span class="by">标注（PM）</span></div>
+    <div class="concept-step">
+      <div class="concept-name">observation
+        <span class="badge">自由文本</span>
+      </div>
+      <div class="concept-example">"用户说去掉围脖，但 Agent 整体重绘了原图，没保留人物表情"<br><span style="color:#999">← 一句话，open coding 不分类</span></div>
+      <div class="concept-meta">每条 trace<br>1 条 observation</div>
+    </div>
+    <div class="arrow-down">▼ <span class="by">axial coding（数分）</span></div>
+    <div class="concept-step">
+      <div class="concept-name">failure mode
+        <span class="badge">类别 + 定义</span>
+      </div>
+      <div class="concept-example"><strong>missing_context_ref_on_edit</strong>：<br>"改图意图但 gen_image 入参未带 canvas 引用"</div>
+      <div class="concept-meta">100 条 obs<br>聚成 ~10 类</div>
+    </div>
+    <div class="arrow-down">▼ <span class="by">工程实现</span></div>
+    <div class="concept-step">
+      <div class="concept-name">evaluator
+        <span class="badge">代码</span>
+      </div>
+      <div class="concept-example">一段 Python：输入 trace，输出 pass / fail。<br>可以是 assertion、regex、reference check、或 LLM-judge</div>
+      <div class="concept-meta">每个 failure mode<br>1 个 evaluator</div>
+    </div>
+    <div class="arrow-down">▼ <span class="by">配运行时输入</span></div>
+    <div class="concept-step">
+      <div class="concept-name">fixture
+        <span class="badge">测试数据</span>
+      </div>
+      <div class="concept-example">手工构造的 (canvas, query) 样板，让 evaluator 跑在上面。每个 failure mode 挑 5 个最典型的</div>
+      <div class="concept-meta">每个 evaluator<br>5–10 条 fixture</div>
+    </div>
+  </div>
+
+  <p style="margin-top: 12px; color:#555; font-size: 13px;">
+    <strong>关键澄清：</strong> fixture 不是 evaluator，是 evaluator 的<strong>"运行时输入"</strong>。
+    光有 fixture（画布+query）没有 evaluator，跑出来的结果你也判不了对错。
+    所以 evaluator 是先决条件，fixture 是它的载体。
+  </p>
+
+  <h2>阶段 1：Error Analysis</h2>
+  <div class="pipeline">
+    <div class="step s1">
+      <div class="step-header"><span class="step-num">1</span><span class="step-title">从 ADB 抽样</span></div>
+      <div class="step-desc">5 场景 × 60 条 = 300 条 conversation。每场景强制保留 ≥ 20% abandoned 样本（盯最严重的失败信号）。按模型族（claude/qwen/deepseek）分层。</div>
+      <div class="step-meta">labeling/tools/prepare_pending.py</div>
+    </div>
+    <div class="step s1">
+      <div class="step-header"><span class="step-num">2</span><span class="step-title">PM 标注（每条 conversation）</span></div>
+      <div class="step-desc">看完整 trace timeline → 选 4 选 1（完成度）+ <strong>必填一句话 observation</strong>。observation 是后续唯一有价值的产出，chip 多选只是辅助。</div>
+      <div class="step-meta">annotation_tool/server.py · http://localhost:8765</div>
+    </div>
+    <div class="step s1">
+      <div class="step-header"><span class="step-num">3</span><span class="step-title">数分做 axial coding</span></div>
+      <div class="step-desc">把 100 条 observation 自由文本聚类成 8–15 个 failure mode 类别。每类有明确定义，不是"质量差"这种空话。</div>
+      <div class="step-meta">人工 / 也可以借助 LLM 辅助聚类</div>
+    </div>
+  </div>
+
+  <h2>阶段 2：基于 Taxonomy 构建 Evals</h2>
+  <div class="pipeline">
+    <div class="step s2">
+      <div class="step-header"><span class="step-num">1</span><span class="step-title">挑高频/高影响的 failure mode</span></div>
+      <div class="step-desc">不是每个 failure mode 都值得做 eval。挑 3–5 个高频的、能通过<strong>可优化变量</strong>修复的——包括 <strong>prompt、模型选择、工具 schema、Agent 框架（记忆/上下文/状态机/多 agent 编排）</strong>。基础设施故障、产品定义缺失、网络问题不归 eval 管。</div>
+    </div>
+    <div class="step s2">
+      <div class="step-header"><span class="step-num">2</span><span class="step-title">为每个 failure mode 写 evaluator</span></div>
+      <div class="step-desc">优先用最便宜的方式：<strong>assertion → reference check → LLM-judge</strong>。能用规则就别上 LLM。</div>
+    </div>
+    <div class="step s2">
+      <div class="step-header"><span class="step-num">3</span><span class="step-title">用人工标注做 TPR/TNR 校验</span></div>
+      <div class="step-desc">在阶段 1 的 100 条人工 binary 上跑这个 evaluator，算 TPR (recall) 和 TNR (specificity)。<strong>≥ 0.85 才算合格</strong>，不合格的判官 = 噪音生成器，不能上线。</div>
+    </div>
+  </div>
+
+  <h2>阶段 3：Evals 落地使用</h2>
+  <div class="pipeline">
+    <div class="step s3">
+      <div class="step-header"><span class="step-num">A</span><span class="step-title">CI 防回归</span></div>
+      <div class="step-desc">每个 evaluator 配 5–10 条 fixture（手工挑出的经典 case）。每次改 prompt / 模型 → GitHub Actions 自动跑 → 退化就阻止 PR merge。</div>
+      <div class="step-meta">秒级，0 调 LLM 成本</div>
+    </div>
+    <div class="step s3">
+      <div class="step-header"><span class="step-num">B</span><span class="step-title">生产监控（盯漂移）</span></div>
+      <div class="step-desc">cron 每天采样昨天的真实 trace → 跑全部 evaluator → 算各类 failure mode 的失败率 → 写飞书表格 / Prometheus。突然飙升就告警。</div>
+      <div class="step-meta">异步，可以用稍贵的 LLM-judge</div>
+    </div>
+    <div class="step s3">
+      <div class="step-header"><span class="step-num">C</span><span class="step-title">模型对比</span></div>
+      <div class="step-desc">换基座模型时（claude → qwen-plus），用 fixture+evaluator 套件跑两边 → 看每一类 failure mode 的变化。比单看"总体满意度"细很多。</div>
+      <div class="step-meta">evals/fixtures/ + replay 框架已经搭好</div>
+    </div>
+  </div>
+
+  <h2>阶段 4：验证迭代有效性</h2>
+  <p style="margin-bottom: 14px; color:#555; font-size: 13px;">
+    改完 prompt / 工具 schema / Agent 框架之后，<strong>怎么知道是我们改对了，而不是采样运气好</strong>？
+    这是 evals 体系里最难、也最关键的一环——没有这一步，前面三个阶段都不能闭环。
+  </p>
+
+  <div class="example-section" style="background: #fff3e0; border-color: #ffb74d;">
+    <h3 style="color: #c62828">⚠️ 错误的对比（直接看新旧两次评分）</h3>
+<pre>旧 Agent 跑 7 天真实 trace:  失败率 <span class="num">23%</span>
+[改了 prompt 之后]
+新 Agent 跑 7 天真实 trace:  失败率 <span class="num">18%</span>
+
+→ 我们改对了？？？  <span class="com">❌ 这个对比说明不了任何东西</span></pre>
+    <p style="font-size:13px; color:#444; margin-top: 8px;">
+      这周来的用户跟上周本来就不同（<strong>采样噪音 + 分布漂移</strong>）；同期可能改了 5 个东西
+      （<strong>共变更</strong>）；周末 query 分布跟工作日不一样（<strong>季节性</strong>）。所有这些都会
+      让"前后对比"完全失真。
+    </p>
+  </div>
+
+  <div class="big-arrow">▼</div>
+
+  <div class="example-section" style="background: #e0f2f1; border-color: #4db6ac;">
+    <h3 style="color: #00695c">✓ 正确做法：paired replay（成对回放）</h3>
+    <p style="font-size: 13px; color: #444; margin-bottom: 8px;">
+      <strong>核心原则：让新旧两个版本在<u>完全相同的输入</u>上跑一遍，逐条对比每条结果。</strong>
+    </p>
+<pre>准备一组 frozen fixture（100 条 (canvas, query, tools_schema)）
+            ↓
+      ┌─────┴─────┐
+      ▼           ▼
+  旧 Agent    新 Agent     ← <span class="str">同一组输入，跑两次</span>
+      │           │
+      ▼           ▼
+   100 条        100 条     ← 同一个 evaluator 跑两次
+   trace_old    trace_new
+      │           │
+      └─────┬─────┘
+            ▼
+       逐条对比 + 配对统计</pre>
+    <p style="font-size: 13px; color: #444; margin-top: 8px;">
+      所有"采样噪音 / 分布漂移 / 季节性"因素都被消掉了——剩下的差异
+      <strong>只可能来自 Agent 本身的变化</strong>。
+    </p>
+  </div>
+
+  <h3 style="margin-top: 24px;">看 4 张表（不要只看总体失败率）</h3>
+
+  <div class="example-section">
+    <h3>① 配对结果矩阵（最重要）</h3>
+<pre>                  新版 pass    新版 fail
+旧版 pass            72            3        ← <span class="num">3 条退化 (regression)</span> ⚠️
+旧版 fail             8           17        ← <span class="num">8 条修复 (fix)</span> ✓
+
+净改善 = +8 − 3 = <span class="str">+5 条</span>
+McNemar 检验：p < 0.05  →  改进显著</pre>
+    <p style="font-size: 12px; color: #666; margin-top: 8px;">
+      <strong>关键看"3 条退化"</strong>——总体改善但局部退化是常见陷阱（Hamel 说的"挤气球"现象）。
+    </p>
+  </div>
+
+  <div class="example-section">
+    <h3>② 按 failure mode 细分</h3>
+<pre>failure mode                  旧版 fail   新版 fail   变化
+missing_context_ref_on_edit      <span class="num">14</span>          <span class="num">3</span>        <span class="str">−11</span>  ✓ 这次改的目标
+over_clarify                      <span class="num">8</span>          <span class="num">7</span>         <span class="num">−1</span>  持平
+tool_loop                         <span class="num">4</span>          <span class="num">5</span>         <span class="num">+1</span>  持平
+hallucination                     <span class="num">2</span>          <span class="num">7</span>         <span class="com">+5</span>  ⚠️ 副作用</pre>
+    <p style="font-size: 12px; color: #666; margin-top: 8px;">
+      发现 hallucination 上去了——可能是 prompt 改得太松，Agent 开始编造画布元素。
+      <strong>这是只看总分会漏掉的关键信号</strong>。
+    </p>
+  </div>
+
+  <div class="example-section">
+    <h3>③ 按场景细分</h3>
+<pre>场景             旧版 fail%   新版 fail%   delta
+image-edit          <span class="num">47%</span>         <span class="num">28%</span>       <span class="str">−19</span>  ✓ 主要受益
+image-create        <span class="num">12%</span>         <span class="num">15%</span>        <span class="num">+3</span>
+video-edit          <span class="num">22%</span>         <span class="num">24%</span>        <span class="num">+2</span></pre>
+    <p style="font-size: 12px; color: #666; margin-top: 8px;">
+      确认改动主要在 image-edit 场景生效，没有意外波及其他场景。
+    </p>
+  </div>
+
+  <div class="example-section">
+    <h3>④ 按模型族细分</h3>
+<pre>模型              旧 prompt fail%   新 prompt fail%
+claude                 <span class="num">18%</span>             <span class="num">10%</span>       ← 大幅改善
+qwen                   <span class="num">28%</span>             <span class="num">24%</span>       ← 微改善
+deepseek               <span class="num">24%</span>             <span class="num">27%</span>       <span class="com">← 反而变差 ⚠️</span></pre>
+    <p style="font-size: 12px; color: #666; margin-top: 8px;">
+      新 prompt 可能是为 claude 调的，对 deepseek 反而有害——决策时要考虑流量分布。
+    </p>
+  </div>
+
+  <h3 style="margin-top: 24px;">在我们项目里怎么落地</h3>
+
+  <div class="example-section">
+    <p style="font-size: 13px; color: #2e7d32; margin-bottom: 8px;">
+      <strong>好消息：Kai 的 <code>evals/fixtures/</code> 框架就是为此设计的。</strong>
+    </p>
+<pre><span class="com"># 1. 冻结一组 fixture（已有 sample_fixtures.sql + export_fixtures.py）</span>
+$ python evals/fixtures/export_fixtures.py --per-group 20
+
+<span class="com"># 2. 旧 prompt 跑一遍（用 replay.py，把当时的 system_prompt + tools_schema 全冻住）</span>
+$ python evals/fixtures/replay.py --provider claude --tag baseline
+
+<span class="com"># 3. 改完 prompt</span>
+$ git checkout new-prompt-branch
+
+<span class="com"># 4. 新 prompt 跑一遍同样的 fixture</span>
+$ python evals/fixtures/replay.py --provider claude --tag new-prompt
+
+<span class="com"># 5. 对比两次的 evaluator 结果</span>
+$ python evals/fixtures/score_replays.py --compare baseline,new-prompt</pre>
+    <p style="font-size: 13px; color: #444; margin-top: 8px;">
+      替换 <code>--provider claude → qwen → deepseek</code> 就能跨模型回归。
+      这套流水线 <strong>Kai 已经搭好了</strong>，缺的只是 evaluator 这一块（阶段 2 的产出）插进
+      <code>score_replays.py</code>。
+    </p>
+  </div>
+
+  <h3 style="margin-top: 24px;">三个常见陷阱（Hamel 反复强调）</h3>
+
+  <div class="pipeline">
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">!</span><span class="step-title">Goodhart's Law（一旦优化就失效）</span></div>
+      <div class="step-desc">"When a measure becomes a target, it ceases to be a good measure." 如果只盯一个 evaluator 优化，prompt 可能改成"无脑强制带 reference_node_ids"——evaluator 满分了，但用户开始抱怨"画全新场景也硬塞参考图"。<strong>对策：</strong>定期用<strong>新的真实 trace</strong> 回头校验 evaluator 跟人工 binary 的一致性，下降就要重新校准。</div>
+    </div>
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">!</span><span class="step-title">多重比较（10 个 failure mode 总有几个会"显著"）</span></div>
+      <div class="step-desc">同时检验 10 个 failure mode，按 p < 0.05，<strong>纯靠运气也会有 0.4 个"显著"</strong>。<strong>对策：</strong>明确"主要改的是哪一类"，事先声明（pre-register）；其他 failure mode 只看是否有大幅退化（>5pp 才警觉），不当作改进证据。</div>
+    </div>
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">!</span><span class="step-title">Fixture 不能永远不变（regression set rot）</span></div>
+      <div class="step-desc">3 个月不更新的 fixture 跟不上当前用户行为分布——你优化的是"半年前用户的问题"。<strong>对策：</strong>每个季度用新抽的 100 条真实 trace <strong>替换 30%</strong> 的 fixture（保留 70% 当 long-term anchor），既稳定又跟上漂移。</div>
+    </div>
+  </div>
+
+  <h3 style="margin-top: 24px;">一个完整的"改 → 验"周期</h3>
+
+  <div class="example-section" style="background: #f1f8ff; border-color: #90caf9;">
+<pre><span class="num">1.</span> 标注发现 missing_context_ref_on_edit 高频（18%）
+<span class="num">2.</span> PM 提假设：把"改图必须引用画布节点"写进 system prompt
+<span class="num">3.</span> 工程改 prompt
+<span class="num">4.</span> 跑 replay：100 条 fixture 上对比 baseline vs new
+<span class="num">5.</span> 看配对结果：
+   - missing_context_ref:   <span class="str">−11</span> ✓
+   - hallucination:         +0
+   - over_clarify:          +1
+   - 其他 7 类:             持平
+<span class="num">6.</span> 净改善 +10 条，无明显退化 → 上线
+<span class="num">7.</span> 上线后 2 周生产监控：
+   - 真实 trace 失败率从 18% → <span class="str">11%</span> ✓ 与 fixture 预测一致
+<span class="num">8.</span> 月度评审：拿新抽的 50 条 trace 校准 evaluator
+   TPR/TNR 还在 0.85+ → 没被 game</pre>
+    <p style="font-size: 13px; color: #444; margin-top: 10px;">
+      <strong>这一整个回路才是"完整的 evals 工程"</strong>——前面所有的标注、聚类、写 evaluator、校验，
+      最终都是为了支撑这种"<strong>改了能验证</strong>"的能力。
+    </p>
+  </div>
+
+  <h2>一个完整例子：missing_context_ref_on_edit</h2>
+
+  <div class="example-section">
+    <h3>① 原始 observation 自由文本（PM 标的）</h3>
+    <p style="font-size:12px; color:#666; margin-bottom: 6px;">14 条都在抱怨"agent 没引用原图"——但每条说法不同：</p>
+    <div class="obs-grid">
+      <div class="obs-card">"用户说'去掉围脖'，Agent 整体重绘了人物，没保留原图脸部"</div>
+      <div class="obs-card">"用户提供 image-7d8c... 让保持人物一致性，Agent 重新生成完全不同的人"</div>
+      <div class="obs-card">"用户说'肤色再亮一点其他不变'，Agent 把构图、衣服、背景都改了"</div>
+      <div class="obs-card">"用户传图说改背景，Agent 生成的图跟原图毫无关系"</div>
+      <div class="obs-card">"明明发了 {{node_id:image-xxx}} 在 prompt 里，Agent gen_image 没用"</div>
+      <div class="obs-card more">... 共 14 条相似 observation ...</div>
+    </div>
+  </div>
+
+  <div class="big-arrow">▼ axial coding</div>
+
+  <div class="example-section">
+    <h3>② 聚类出一个 failure mode 类别</h3>
+<pre>名称：<span class="str">missing_context_ref_on_edit</span>
+定义：改图场景（用户提及"这张/原图/保持一致/不变"），
+     但 Agent 的 gen_image 入参里既没有 reference_node_ids，
+     也没在 prompt 里引用 image-xxx 节点 ID
+频次：<span class="num">14/60</span> (23%)
+影响：用户大概率不满，next_query 多为修订或 abandoned
+归属：<span class="kw">eval-tractable</span>（可以用规则或 LLM-judge 检测）</pre>
+  </div>
+
+  <div class="big-arrow">▼ 工程实现</div>
+
+  <div class="example-section">
+    <h3>③ 写 evaluator（30 行代码）</h3>
+<pre><span class="com"># evaluators/missing_context_ref.py</span>
+<span class="kw">import</span> re
+
+<span class="kw">def</span> check_missing_context_ref(trace) -&gt; bool:
+    <span class="com"># 1. 这条 trace 是否属于改图意图</span>
+    user_msg = trace[<span class="str">"user_query"</span>]
+    needs_ref = bool(re.search(
+        r<span class="str">"(这张|原图|保持|不变|参考|去掉|改成|加上|调整)"</span>,
+        user_msg
+    ))
+    <span class="kw">if not</span> needs_ref:
+        <span class="kw">return</span> True  <span class="com"># 不属于改图意图，不检查</span>
+
+    <span class="com"># 2. agent 的 gen_image 入参是否包含 canvas 引用</span>
+    <span class="kw">for</span> call <span class="kw">in</span> trace[<span class="str">"tool_calls"</span>]:
+        <span class="kw">if</span> call[<span class="str">"tool_name"</span>] == <span class="str">"gen_image"</span>:
+            args = call[<span class="str">"tool_input"</span>]
+            has_ref = (
+                args.get(<span class="str">"reference_node_ids"</span>)
+                <span class="kw">or</span> re.search(r<span class="str">"image-[0-9a-f-]{6,}"</span>,
+                             str(args.get(<span class="str">"prompt"</span>, <span class="str">""</span>)))
+            )
+            <span class="kw">if not</span> has_ref:
+                <span class="kw">return</span> False  <span class="com"># 改图意图但没引用 ⚠️</span>
+    <span class="kw">return</span> True</pre>
+  </div>
+
+  <div class="big-arrow">▼ 校验（阶段 2 必做）</div>
+
+  <div class="example-section">
+    <h3>④ 用 60 条人工标注做 TPR/TNR 校验</h3>
+<pre>                 evaluator pass    evaluator fail
+人工 pass             40                 2          ← <span class="num">2 个误报 (FP)</span>
+人工 fail              3                15          ← <span class="num">3 个漏报 (FN)</span>
+
+TPR (recall on fail) = 15 / 18 = <span class="str">0.83</span>
+TNR (specificity)    = 40 / 42 = <span class="str">0.95</span>
+准确率                = 55 / 60 = <span class="str">0.92</span>
+
+→ 92% 准确率，<span class="str">合格上线</span> ✓</pre>
+    <p style="font-size:12px; color:#666; margin-top:8px;">
+      如果准确率不到 80%，就要把 assertion 升级成 LLM-judge，再用同样 60 条校验，校到 ≥ 85% 才能上。
+    </p>
+  </div>
+
+  <div class="big-arrow">▼ 阶段 3 落地</div>
+
+  <div class="example-section">
+    <h3>⑤ 配 fixture 跑在三个地方</h3>
+
+    <p style="margin: 8px 0 4px;"><strong>5A. CI fixture（每次改 prompt 都跑）</strong></p>
+<pre><span class="com"># fixtures/image_edit_must_ref_canvas.yaml</span>
+- case_id: TC_001
+  user_query: <span class="str">"把这张图的围脖去掉，其他不变"</span>
+  canvas_state: { nodes: [{ id: <span class="str">"image-abc123"</span>, type: image }] }
+  expected:
+    check_missing_context_ref: pass
+- case_id: TC_002
+  user_query: <span class="str">"参考 image-7d8c 保持人物一致性，改背景为雪景"</span>
+  ...
+
+<span class="com"># GitHub Actions:</span>
+$ pytest fixtures/ --evaluator missing_context_ref
+<span class="com"># 任何一条挂了 → CI 红，PR 不能 merge</span></pre>
+
+    <p style="margin: 14px 0 4px;"><strong>5B. 生产监控（盯漂移）</strong></p>
+<pre><span class="com"># cron daily</span>
+traces = adb.fetch(<span class="str">"image-edit"</span>, days=1)
+fail_rate = traces.map(check_missing_context_ref).count(<span class="str">"fail"</span>) / len(traces)
+<span class="com"># 写飞书表格 + 失败率突跳告警</span>
+
+<span class="com"># 输出:</span>
+2026-05-07 image-edit  missing_context_ref  fail_rate=<span class="num">8%</span>   ✓ 正常
+2026-05-08 image-edit  missing_context_ref  fail_rate=<span class="num">27%</span>  ⚠️ 告警</pre>
+
+    <p style="margin: 14px 0 4px;"><strong>5C. 模型对比（换基座时）</strong></p>
+<pre>                       claude   qwen-plus  deepseek
+missing_context_ref      <span class="num">5%</span>      <span class="num">28%</span>        <span class="num">12%</span>      ← qwen 在这一类明显退化
+over_clarify            <span class="num">12%</span>       <span class="num">8%</span>         <span class="num">9%</span>
+tool_loop                <span class="num">2%</span>       <span class="num">1%</span>         <span class="num">3%</span>
+hallucination            <span class="num">8%</span>      <span class="num">11%</span>         <span class="num">6%</span>
+...
+
+→ 决策: claude 在 missing_context_ref 上结构性优于 qwen，不能换</pre>
+  </div>
+
+  <h2>这套体系跟 Kai 已有工程的关系</h2>
+  <p style="margin-bottom: 14px; color:#555; font-size: 13px;">
+    Kai 已经搭了 80% 的基建，但缺了关键一环（人工 ground truth 校验）。我们正在做的事就是补这一环。
+  </p>
+
+  <div class="kai-grid">
+    <div class="kai-card done">
+      <h4>✅ Kai 已完成</h4>
+      <ul>
+        <li><code>prepare_pending.py</code> 抽样（含 abandoned 配额）</li>
+        <li><code>SCHEMA.yaml</code> 标注 schema 设计</li>
+        <li><code>label_cli.py</code> CLI 标注界面</li>
+        <li><code>compute_kappa.py</code> 双标一致性</li>
+        <li><code>mvp_eval.py</code> 6 维启发式评分</li>
+        <li><code>evals/output/</code> 5×100 大样本评分结果</li>
+        <li><code>evals/fixtures/</code> L1 fixture+replay 框架</li>
+        <li><code>model_compare.py</code> 跨模型对比</li>
+      </ul>
+    </div>
+    <div class="kai-card gap">
+      <h4>❌ 缺失（关键环节）</h4>
+      <ul>
+        <li>实际人工标注（completed/ 只有 demo）</li>
+        <li>失败模式 axial coding</li>
+        <li>6 维评分的 TPR/TNR 校验</li>
+        <li>基于真实 failure mode 的 evaluator</li>
+        <li>fixture 的 expected 定义</li>
+        <li>CI 集成</li>
+        <li>生产监控告警</li>
+      </ul>
+    </div>
+    <div class="kai-card now">
+      <h4>★ 正在补（我们做的）</h4>
+      <ul>
+        <li><code>annotation_tool/</code> Web 标注 UI</li>
+        <li>conversation 级标注（不是单 run）</li>
+        <li>open coding 必填的 observation</li>
+        <li>飞书表格同步备份</li>
+        <li>（下一步）axial coding 工作坊</li>
+        <li>（再下一步）校准 6 维评分 + 写新 evaluator</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="endnote">
+    <strong>一句话：</strong> 我们不是从零造 evals，是给 Kai 那套体系装上 ground truth。
+    校准之后，他的 6 维评分、500 条大样本、fixtures 框架、模型对比，
+    才真正变成<strong>有意义、可信</strong>的 evals 体系。
+  </div>
+
+</div>
+</body>
+</html>
