@@ -220,16 +220,60 @@ def _parse_outputs(raw) -> list:
 
 
 def fetch_node_images(node_ids: list, canvas_id: str) -> dict:
-    """给定 canvas 内的 node_id 列表，返回 {node_id: url} 映射。"""
+    """给定 canvas 内的 node_id 列表，返回 {node_id: [urls]} 映射。
+
+    两类来源:
+      1. saas.generation_tasks   — Agent 生成的图/视频
+      2. saas.canvas_nodes.data  — 用户上传的图（Agent 没参与生成）
+    """
     if not node_ids or not canvas_id:
         return {}
+
+    result: dict = {}
+
+    # ── 来源 1：Agent 生成的产物 ────────────────────────────
     ids_str = ", ".join(f"'{n}'" for n in node_ids[:30])
     rows = adb_query(
         f"SELECT node_id, outputs, status FROM saas.generation_tasks "
-        f"WHERE canvas_id = '{canvas_id}' AND node_id IN ({ids_str}) AND status = 'completed'",
+        f"WHERE canvas_id = '{canvas_id}' AND node_id IN ({ids_str}) "
+        f"AND status = 'completed'",
         max_rows=30,
     )
-    return {r["node_id"]: _parse_outputs(r.get("outputs")) for r in rows}
+    for r in rows:
+        urls = _parse_outputs(r.get("outputs"))
+        if urls:
+            result[r["node_id"]] = urls
+
+    # ── 来源 2：用户上传 / 其他没经过 generation_tasks 的节点 ──
+    # canvas_nodes.id 是纯 UUID（无 image-/video- 前缀），需要先剥前缀
+    missing = [nid for nid in node_ids if nid not in result]
+    if missing:
+        clean_to_orig = {
+            re.sub(r'^(image|video|character|scene|audio|text)-', '', nid): nid
+            for nid in missing
+        }
+        clean_str = ", ".join(f"'{c}'" for c in list(clean_to_orig.keys())[:30])
+        rows = adb_query(
+            f"SELECT id, data FROM saas.canvas_nodes "
+            f"WHERE canvas_id = '{canvas_id}' AND id IN ({clean_str})",
+            max_rows=30,
+        )
+        for r in rows:
+            data = r.get("data")
+            if isinstance(data, str):
+                try:
+                    data = json.loads(data)
+                except Exception:
+                    continue
+            if not isinstance(data, dict):
+                continue
+            # 优先 src，fallback 到 __metadata.url
+            url = data.get("src") or (data.get("__metadata") or {}).get("url")
+            if url:
+                node_id = clean_to_orig.get(r["id"], r["id"])
+                result[node_id] = [url]
+
+    return result
 
 
 # ============================================================
