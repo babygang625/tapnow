@@ -66,12 +66,45 @@ def _query_has_canvas_ref(q: str) -> bool:
 # 1. 拉一批 conversation（注意：必须含 abandoned）
 # ============================================================
 
-def fetch_conversations(days: int, limit: int = 8000) -> list[dict]:
+def fetch_conversations(
+    days=None,
+    start_date=None,
+    end_date=None,
+    models=None,
+    limit: int = 8000,
+) -> list[dict]:
     """
-    拉最近 N 天的 run，按 conversation 聚合。
-    特别注意：status IN (...) 不限定 succeeded，给 abandoned 留空间。
+    拉一批 run 按 conversation 聚合。
+
+    时间范围（三种用法，三选一；都不传则默认最近 30 天）:
+      - days=7                                   等价 "最近 7 天"
+      - start_date='2026-05-01'                  从这天到今天
+      - start_date='2026-05-01', end_date='2026-05-07'   闭区间
+
+    其他过滤:
+      - models=['claude','qwen']                 只要某些模型族（substring 匹配）
     """
-    print(f">>> 拉 {days} 天 conversation 数据，limit={limit}")
+    # —— 时间范围条件 ——
+    where_time = []
+    if start_date:
+        where_time.append(f"DATE(r.created_at) >= '{start_date}'")
+    if end_date:
+        where_time.append(f"DATE(r.created_at) <= '{end_date}'")
+    if not where_time:
+        n = days if days is not None else 30
+        where_time.append(f"DATE(r.created_at) >= DATE_SUB(CURDATE(), INTERVAL {n} DAY)")
+    time_clause = " AND ".join(where_time)
+
+    # —— 模型过滤 ——
+    model_clause = ""
+    if models:
+        ors = " OR ".join(f"LOWER(r.model) LIKE '%{m.lower()}%'" for m in models)
+        model_clause = f"AND ({ors})"
+
+    print(f">>> 拉数据  时间: {time_clause}"
+          + (f"  模型: {models}" if models else "")
+          + f"  limit: {limit}")
+
     sql = f"""
         WITH base AS (
             SELECT
@@ -99,7 +132,8 @@ def fetch_conversations(days: int, limit: int = 8000) -> list[dict]:
               AND r.canvas_id NOT LIKE '%smoke%'
               AND r.query IS NOT NULL AND r.query != ''
               AND r.status IN ('succeeded', 'abandoned', 'failed')
-              AND DATE(r.created_at) >= DATE_SUB(CURDATE(), INTERVAL {days} DAY)
+              AND {time_clause}
+              {model_clause}
         )
         SELECT * FROM base
         ORDER BY conversation_id, conversation_run_seq
@@ -231,12 +265,14 @@ ALL_SCENARIOS = ["text-discuss", "text-query", "image-create", "image-edit", "vi
 
 
 def stratified_sample(convs: list[dict], per_scenario: int,
-                       abandoned_min_ratio: float = 0.20) -> list[dict]:
+                       abandoned_min_ratio: float = 0.20,
+                       scenarios: list = None) -> list[dict]:
     """
     按场景分层抽样，每场景至少 abandoned_min_ratio 的样本来自 abandoned。
     """
+    target_scenarios = scenarios or ALL_SCENARIOS
     out = []
-    for scenario in ALL_SCENARIOS:
+    for scenario in target_scenarios:
         sub = [c for c in convs if c["scenario_hint"] == scenario]
         if not sub:
             print(f"  ⚠️ 场景 {scenario} 无数据")
@@ -391,25 +427,74 @@ def write_pending(picked: list[dict]) -> dict:
 # ============================================================
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--days", type=int, default=30)
+    p = argparse.ArgumentParser(
+        description="抽样 pending conversation 池",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+示例:
+  # 默认: 最近 30 天，每场景 20 条
+  python labeling/tools/prepare_pending.py
+
+  # 只抽 5 月 1 日 ~ 5 月 7 日的样本
+  python labeling/tools/prepare_pending.py --start-date 2026-05-01 --end-date 2026-05-07
+
+  # 只抽最近 7 天
+  python labeling/tools/prepare_pending.py --days 7
+
+  # 只要 image-edit 和 video-edit
+  python labeling/tools/prepare_pending.py --scenarios image-edit,video-edit --per-scenario 50
+
+  # 只要 claude 模型
+  python labeling/tools/prepare_pending.py --models claude
+""",
+    )
+    # 时间范围
+    p.add_argument("--days", type=int, default=None,
+                   help="最近 N 天（默认 30；和 --start-date 互斥）")
+    p.add_argument("--start-date", type=str, default=None,
+                   help="开始日期 YYYY-MM-DD")
+    p.add_argument("--end-date", type=str, default=None,
+                   help="结束日期 YYYY-MM-DD（默认今天）")
+    # 抽样配额
     p.add_argument("--per-scenario", type=int, default=20,
-                   help="每场景目标条数（默认 20，5 场景 = 100 条）")
-    p.add_argument("--limit", type=int, default=10000,
-                   help="ADB 拉取最大行数（按 run 计）")
+                   help="每场景目标条数（默认 20）")
     p.add_argument("--abandoned-ratio", type=float, default=0.20,
                    help="每场景 abandoned 最低占比")
+    # 过滤
+    p.add_argument("--scenarios", type=str, default=None,
+                   help="只要某些场景，逗号分隔。可选: " + ",".join(ALL_SCENARIOS))
+    p.add_argument("--models", type=str, default=None,
+                   help="只要某些模型族，逗号分隔。如 claude,qwen,deepseek")
+    # 其他
+    p.add_argument("--limit", type=int, default=10000,
+                   help="ADB 拉取最大行数（按 run 计）")
     p.add_argument("--from-jsonl", type=str, default=None,
                    help="离线模式：从已落盘 JSONL 读 raw runs")
     p.add_argument("--dump-raw", action="store_true",
                    help="把原始 ADB 结果落到 pending/_raw_runs.jsonl")
     args = p.parse_args()
 
+    # 参数校验
+    if args.days is not None and args.start_date:
+        p.error("--days 和 --start-date 不能同时用")
+    scenarios = [s.strip() for s in args.scenarios.split(",")] if args.scenarios else None
+    if scenarios:
+        bad = [s for s in scenarios if s not in ALL_SCENARIOS]
+        if bad:
+            p.error(f"未知场景: {bad}，可选: {ALL_SCENARIOS}")
+    models = [m.strip() for m in args.models.split(",")] if args.models else None
+
     if args.from_jsonl:
         rows = [json.loads(line) for line in Path(args.from_jsonl).open(encoding="utf-8")]
         print(f">>> 从 {args.from_jsonl} 加载 {len(rows)} runs")
     else:
-        rows = fetch_conversations(args.days, args.limit)
+        rows = fetch_conversations(
+            days=args.days,
+            start_date=args.start_date,
+            end_date=args.end_date,
+            models=models,
+            limit=args.limit,
+        )
         if args.dump_raw:
             dump_p = PENDING_DIR / "_raw_runs.jsonl"
             with dump_p.open("w", encoding="utf-8") as f:
@@ -422,7 +507,8 @@ def main():
     print(f"    {len(convs)} conversations")
 
     print(">>> 分层抽样...")
-    picked = stratified_sample(convs, args.per_scenario, args.abandoned_ratio)
+    picked = stratified_sample(convs, args.per_scenario, args.abandoned_ratio,
+                                scenarios=scenarios)
     print(f"    选出 {len(picked)} 条")
 
     index = write_pending(picked)

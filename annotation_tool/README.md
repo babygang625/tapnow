@@ -44,11 +44,21 @@ adb_tools/.env
 ### Step 1：抽样（含 abandoned 配额）
 
 ```bash
-python labeling/tools/prepare_pending.py --per-scenario 20 --days 30
+# 默认: 最近 30 天，每场景 20 条 = 100 条
+python labeling/tools/prepare_pending.py
+
+# 自定义时间范围 / 场景 / 模型
+python labeling/tools/prepare_pending.py --start-date 2026-05-01 --end-date 2026-05-07
+python labeling/tools/prepare_pending.py --scenarios image-edit,video-edit --per-scenario 50
+python labeling/tools/prepare_pending.py --models claude --days 7
+
+python labeling/tools/prepare_pending.py --help    # 查所有参数
 ```
 
-产物落到 `labeling/pending/<scenario>/<conv_id>.json`，约 100 条。
+产物落到 `labeling/pending/<scenario>/<conv_id>.json`。
 **这个目录在 .gitignore 里**——每个 PM 自己抽，含真实用户 query 不入仓。
+
+> 想重新抽？`rm -rf labeling/pending && python labeling/tools/prepare_pending.py ...`
 
 ### Step 2：预渲染 conversation timeline（一次性，5–15 分钟）
 
