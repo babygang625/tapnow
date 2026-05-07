@@ -87,84 +87,145 @@ PM C 浏览器 ──→  │ - /api/sample (异步)  │
 
 把 `labeling/pending/` `labeling/completed/` `annotation_tool/data/traces/` 这三类数据搬进 DB。
 
-**Schema**（建议）：
+#### Schema 设计原则：Hybrid（少数高频列 + 一个 JSONB 大筐）
+
+**为什么不全用结构化字段**：标注 schema 仍在演进——加新失败模式、加新观察维度都很常见。
+全结构化每次都要找 DBA 跑 `ALTER TABLE`，迭代摩擦大。
+
+**为什么不全用 JSONB**：常用过滤（按时间、按 sample_tag、按状态）走 JSONB 慢且难加索引。
+
+**最小可用 schema**（4 张表 14 个字段）：
 
 ```sql
--- 抽样池：所有 PM 共享
-CREATE TABLE conversations (
-    conversation_id     TEXT PRIMARY KEY,
-    canvas_id           TEXT,
-    user_id             TEXT,
-    org_id              TEXT,
-    scenario            TEXT,                   -- image-edit / video-edit / ...
-    primary_model       TEXT,
-    primary_model_full  TEXT,
-    osm_o               TEXT,
-    osm_s               TEXT,
-    osm_m               TEXT,
-    has_abandoned       BOOLEAN,
-    has_failed          BOOLEAN,
-    difficulty_hint     TEXT,
-    first_query_at      TIMESTAMP,
-    conversation_window JSONB,                  -- runs/duration/cost stats
-    context_for_labeler JSONB,                  -- queries / tools / statuses
-    sample_tag          TEXT NOT NULL DEFAULT 'default',  -- ★ 多 pool 隔离
-    sampled_by          TEXT,
-    sampled_at          TIMESTAMP DEFAULT NOW()
-);
-CREATE INDEX idx_conv_tag      ON conversations (sample_tag);
-CREATE INDEX idx_conv_scenario ON conversations (scenario);
-
--- 标注：主键 = (conv_id, labeler)
+-- ============================================================
+-- 1. labels — PM 的人工标注
+-- ============================================================
 CREATE TABLE labels (
-    conversation_id            TEXT NOT NULL,
-    labeler_id                 TEXT NOT NULL,
-    -- task_taxonomy
-    primary_intent             TEXT,
-    difficulty                 TEXT,
-    intent_clarity             TEXT,
-    -- gold_outcome（可空）
-    must_call_tools            TEXT[],
-    must_not_call              TEXT[],
-    expected_artifacts         TEXT[],
-    -- human_judgment
-    task_completed             TEXT NOT NULL,   -- pass / partial / fail / unsure
-    quality_score              INT,
-    user_satisfaction_signal   TEXT,
-    failure_modes              TEXT[],
-    most_critical_observation  TEXT NOT NULL,
-    -- meta
-    labeled_at                 TIMESTAMP DEFAULT NOW(),
-    time_spent_seconds         INT,
-    is_double_label            BOOLEAN DEFAULT FALSE,
+    conversation_id  TEXT NOT NULL,
+    labeler_id       TEXT NOT NULL,
+    labeled_at       TIMESTAMP DEFAULT NOW(),    -- ★ 99% 查询带时间，独立成列
+    data             JSONB NOT NULL,             -- 其余所有字段（schema 演进无成本）
     PRIMARY KEY (conversation_id, labeler_id)
 );
-CREATE INDEX idx_labels_labeler ON labels (labeler_id);
+CREATE INDEX idx_labels_time ON labels (labeled_at);
 
--- 预渲染 trace HTML：保留在文件系统更省 DB 开销
--- 表只存 metadata（什么时候渲染的、多大）
+-- data JSONB 内容（结构对齐 labeling/SCHEMA.yaml）：
+-- {
+--   "task_completed": "false_failed",         -- pass/partial/fail/unsure
+--   "quality_score": 3,
+--   "user_satisfaction_signal": "negative",
+--   "failure_modes": ["missing_context_ref", "over_clarify"],
+--   "most_critical_observation": "...",       -- open coding 自由文本
+--   "primary_intent": "image_revision",
+--   "difficulty": "hard",
+--   "intent_clarity": "clear",
+--   "must_call_tools": [...],                 -- gold (可空)
+--   "must_not_call": [...],
+--   "expected_artifacts": [...],
+--   "time_spent_seconds": 47,
+--   "is_double_label": false
+-- }
+
+
+-- ============================================================
+-- 2. conversations — 抽样池（所有 PM 共享）
+-- ============================================================
+CREATE TABLE conversations (
+    conversation_id  TEXT PRIMARY KEY,
+    sample_tag       TEXT NOT NULL,              -- ★ 切换 pool 必备
+    sampled_at       TIMESTAMP DEFAULT NOW(),
+    data             JSONB NOT NULL              -- 其余全部
+);
+CREATE INDEX idx_conv_tag ON conversations (sample_tag);
+
+-- data JSONB 内容（来自 prepare_pending 抽样产出）:
+-- {
+--   "canvas_id": "...",
+--   "user_id": "...",
+--   "org_id": "...",
+--   "scenario": "image-edit",
+--   "primary_model": "claude",
+--   "primary_model_full": "claude-sonnet-4-7",
+--   "OSM": {"O": "Derive", "S": "修订", "M": "生图"},
+--   "has_abandoned": true,
+--   "has_failed": false,
+--   "difficulty_hint": "hard",
+--   "first_query_at": "2026-05-04T10:57:15",
+--   "conversation_window": {"total_runs": 9, "total_duration_s": 672, ...},
+--   "context_for_labeler": {"queries": [...], "tools": [...], "statuses": [...]}
+-- }
+
+
+-- ============================================================
+-- 3. rendered_traces — 预渲染 HTML 元数据（HTML 本体在文件系统）
+-- ============================================================
 CREATE TABLE rendered_traces (
-    conversation_id TEXT PRIMARY KEY REFERENCES conversations(conversation_id),
-    rendered_at     TIMESTAMP DEFAULT NOW(),
-    file_path       TEXT NOT NULL,             -- /var/traces/<cid>.html
-    file_size       INT
+    conversation_id  TEXT PRIMARY KEY,
+    file_path        TEXT NOT NULL,              -- /var/traces/<cid>.html
+    rendered_at      TIMESTAMP DEFAULT NOW()
 );
 
--- 抽样任务（异步）
+
+-- ============================================================
+-- 4. sampling_jobs — 异步抽样任务状态
+-- ============================================================
 CREATE TABLE sampling_jobs (
-    job_id          TEXT PRIMARY KEY,
-    requested_by    TEXT NOT NULL,
-    sample_tag      TEXT NOT NULL,
-    params          JSONB NOT NULL,            -- start_date / scenarios / models / ...
-    status          TEXT NOT NULL,             -- queued / fetching / rendering / done / failed
-    progress        JSONB,                     -- {total, fetched, rendered}
-    error           TEXT,
-    created_at      TIMESTAMP DEFAULT NOW(),
-    finished_at     TIMESTAMP
+    job_id           TEXT PRIMARY KEY,
+    status           TEXT NOT NULL,              -- queued/fetching/rendering/done/failed
+    created_at       TIMESTAMP DEFAULT NOW(),
+    data             JSONB NOT NULL              -- params + progress + error
 );
+
+-- data JSONB 内容:
+-- {
+--   "requested_by": "elaine",
+--   "sample_tag": "elaine_may7",
+--   "params": {"start_date": "2026-05-01", "scenarios": ["image-edit"], ...},
+--   "progress": {"fetched": 100, "rendered": 30},
+--   "error": null,
+--   "finished_at": null
+-- }
 ```
 
-**关键改动**：
+#### 查询示例
+
+JSONB 操作不复杂，几个常用语法：`->` 取对象、`->>` 取文本、`?` 检查 key 存在、`@>` 包含。
+
+```sql
+-- 算各 failure mode 频次（最常用的 axial coding 准备工作）
+SELECT jsonb_array_elements_text(data->'failure_modes') AS mode,
+       COUNT(*) AS n
+FROM labels GROUP BY mode ORDER BY n DESC;
+
+-- 上周 elaine 标了多少
+SELECT COUNT(*) FROM labels
+WHERE labeler_id = 'elaine' AND labeled_at >= NOW() - INTERVAL '7 days';
+
+-- 改图场景的 fail 案例
+SELECT l.conversation_id, l.data->>'most_critical_observation'
+FROM labels l JOIN conversations c USING (conversation_id)
+WHERE c.data->>'scenario' = 'image-edit'
+  AND l.data->>'task_completed' = 'false_failed';
+
+-- 难度 hard 的样本质量分均值
+SELECT AVG((data->>'quality_score')::int) FROM labels
+WHERE data->>'difficulty' = 'hard';
+```
+
+#### 后悔了想加索引怎么办
+
+PG 支持 **generated column**——任何 JSONB 字段都能事后提升为索引列，**不用改已有数据**：
+
+```sql
+ALTER TABLE labels
+    ADD COLUMN task_completed TEXT
+    GENERATED ALWAYS AS (data->>'task_completed') STORED;
+CREATE INDEX idx_labels_tc ON labels (task_completed);
+```
+
+所以 schema 设计**不要纠结现在抽不抽某个字段**——永远可以反悔。
+
+#### 关键改动
 
 | 文件 | 改动 |
 |---|---|
