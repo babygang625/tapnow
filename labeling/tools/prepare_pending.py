@@ -43,23 +43,38 @@ from label_and_profile import (  # noqa: E402
 )
 
 
-# 内联实现（mvp_eval 在 main 分支不存在，避免依赖）
+# Query 是否引用画布的判定 — 用于区分 image-edit/create + video-edit/create + Query/Discuss
 _CANVAS_REF_WORDS = [
+    # 直接指代
     "这张图", "这个图", "这张", "原图", "上图", "画布", "canvas",
     "这个节点", "这张照片", "这张图片", "图中", "画面中", "图里",
-    "上面这", "刚才那",
+    "上面这", "刚才那", "上一", "之前的", "把它", "那张",
+    # 修订动词（强信号：意味着基于已有产物再加工）
+    "保持", "不变", "参考", "去掉", "改成", "调整", "修改", "重新生成",
+    "替换", "再加", "去掉", "保留", "微调",
 ]
 
 
 def _query_has_canvas_ref(q: str) -> bool:
-    """检测 query 是否引用了画布元素（用于区分 Query vs Discuss）。"""
+    """检测 query 是否引用画布元素（区分 edit/create + Query/Discuss 的关键判据）。"""
     if not q:
         return False
+    # 强信号：占位符 / 显式 node ID
     if re.search(r"\{\{\s*node_id\s*:[^}]+\}\}", q):
         return True
     if re.search(r"(?:image|video|character|scene|audio)-[0-9a-f-]{6,}", q, re.I):
         return True
+    # 弱信号：中文指代词 / 修订动词
     return any(w in q for w in _CANVAS_REF_WORDS)
+
+
+def _queries_have_canvas_ref(queries) -> bool:
+    """对话里任意一轮 query 引用画布即为 True。"""
+    if not queries:
+        return False
+    if isinstance(queries, str):
+        queries = [queries]
+    return any(_query_has_canvas_ref(q) for q in queries)
 
 
 # ============================================================
@@ -175,8 +190,12 @@ def aggregate_conversations(rows: list[dict]) -> list[dict]:
         M = label_M(all_tools)
         S = label_S(first_run.get("user_content_blocks"), first_query)
 
+        # 所有轮 query 是否引用画布（区分 edit vs create 的关键信号）
+        all_queries_text = [str(r.get("query") or "") for r in runs]
+        has_canvas_ref = _queries_have_canvas_ref(all_queries_text)
+
         # 场景 alias（与 fixtures/export_fixtures 一致）
-        scenario = _classify_scenario(O, M, S)
+        scenario = _classify_scenario(O, M, S, has_canvas_ref=has_canvas_ref)
 
         # 模型族（取这条对话用得最多的 model）
         model_cnt = Counter(r.get("model") for r in runs)
@@ -232,11 +251,20 @@ def aggregate_conversations(rows: list[dict]) -> list[dict]:
     return convs
 
 
-def _classify_scenario(O: str, M: str, S: str) -> str:
+def _classify_scenario(O: str, M: str, S: str, has_canvas_ref: bool = False) -> str:
+    """
+    场景分类规则 (v2 — 2026-05 修订)
+
+    旧规则: 用 S（canvas 是否已有产物）区分 edit vs create —— 误标率 26%
+    新规则: 用 has_canvas_ref（用户 query 是否引用画布）区分 edit vs create
+
+    理由: 画布上有产物 ≠ 用户在改它（用户可能在画布有 5 张图的情况下要新生成
+    一张完全无关的图）。判定意图必须看 query，而不是看画布状态。
+    """
     if (O, M) == ("Derive", "生图"):
-        return "image-edit" if S == "修订" else "image-create"
+        return "image-edit" if has_canvas_ref else "image-create"
     if (O, M) == ("Derive", "生视频"):
-        return "video-edit"
+        return "video-edit" if has_canvas_ref else "video-create"
     if (O, M) == ("Discuss", "纯文本"):
         return "text-discuss"
     if (O, M) == ("Query", "纯文本"):
@@ -261,7 +289,9 @@ def _family_of(model: str | None) -> str:
 # 3. 分层抽样
 # ============================================================
 
-ALL_SCENARIOS = ["text-discuss", "text-query", "image-create", "image-edit", "video-edit"]
+ALL_SCENARIOS = ["text-discuss", "text-query",
+                 "image-create", "image-edit",
+                 "video-create", "video-edit"]
 
 
 def stratified_sample(convs: list[dict], per_scenario: int,
