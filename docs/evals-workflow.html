@@ -157,8 +157,11 @@
     <strong>核心逻辑：</strong>所有 evals 都来自<strong>真实 trace 的人工观察</strong>。
     标注阶段产出 observation；数分聚类成 failure mode；为每个 failure mode 写 evaluator；
     evaluator 配 fixture 跑在 CI / 生产监控 / 模型对比里。<br>
-    <strong>关键原则：</strong>不要先写 evaluator 再找 case 验证（eval-driven development 反模式），
-    必须从真实失败模式出发。
+    <strong>关键原则（2026-05 修订）：</strong>专家规则（PM 写的 must-call / must-not-call）和真实数据观察
+    （PM 标 observation）<strong>并行推进</strong>，不是串行等待。这是 Anthropic / Cursor / LangChain 的
+    工业界共识——只有把"我们觉得 Agent 该这么做"和"用户实际怎么用"交叉，evaluator 才靠谱。<br>
+    <strong>规模门槛</strong>：20-50 条标注就足够开始（不是 100），引用 Anthropic 原话："20-50 simple
+    tasks drawn from real failures is a great start"。
   </div>
 
   <div class="phases">
@@ -214,7 +217,7 @@
         <span class="badge">类别 + 定义</span>
       </div>
       <div class="concept-example"><strong>missing_context_ref_on_edit</strong>：<br>"改图意图但 gen_image 入参未带 canvas 引用"</div>
-      <div class="concept-meta">100 条 obs<br>聚成 ~10 类</div>
+      <div class="concept-meta">20-50 条 obs<br>聚成 ~10 类</div>
     </div>
     <div class="arrow-down">▼ <span class="by">工程实现</span></div>
     <div class="concept-step">
@@ -240,7 +243,49 @@
     所以 evaluator 是先决条件，fixture 是它的载体。
   </p>
 
-  <h2>阶段 1：Error Analysis</h2>
+  <h2>阶段 1：Error Analysis（两条路并行）</h2>
+  <p style="margin-bottom: 14px; color:#555; font-size: 13px;">
+    <strong>不是单一路径</strong>——专家规则（PM）和数据观察（标注）<u>同时</u>推进，互相校验。
+    Anthropic / Cursor / LangChain 都这么做。
+  </p>
+
+  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0;">
+    <div style="background: #fff; border: 2px solid #3949ab; border-radius: 8px; padding: 14px;">
+      <h3 style="color: #3949ab; margin: 0 0 8px 0;">Track A: 专家规则（top-down）</h3>
+      <p style="font-size: 12px; color: #555; margin-bottom: 8px;">
+        PM 把领域知识直接编码为 must-call / must-not-call / 参数命中规则。
+        <strong>不需要等观察出 taxonomy</strong>。
+      </p>
+      <ul style="font-size: 12px; padding-left: 18px; color: #444;">
+        <li>例：image-edit 必须传 reference_node_ids</li>
+        <li>例：用户说了模型就必须映射到 model_name 字段</li>
+        <li>例：不该出现 Read / TodoWrite 等通用工具污染</li>
+      </ul>
+      <p style="font-size: 11px; color: #888; margin-top: 8px;">
+        产出：可直接跑的 assertion，半天上线
+      </p>
+    </div>
+    <div style="background: #fff; border: 2px solid #2e7d32; border-radius: 8px; padding: 14px;">
+      <h3 style="color: #2e7d32; margin: 0 0 8px 0;">Track B: 数据观察（bottom-up）</h3>
+      <p style="font-size: 12px; color: #555; margin-bottom: 8px;">
+        PM 标真实 trace，自由文本写 observation。捕获 Track A <strong>规则没覆盖</strong>的失败。
+      </p>
+      <ul style="font-size: 12px; padding-left: 18px; color: #444;">
+        <li>例："agent 反问 3 次没干活" → over_clarify</li>
+        <li>例："参数都对但 prompt 跑题" → prompt_drift</li>
+        <li>例："多次失败用户走了" → abandoned 归因</li>
+      </ul>
+      <p style="font-size: 11px; color: #888; margin-top: 8px;">
+        产出：补 Track A 盲点的 failure mode，1-2 周
+      </p>
+    </div>
+  </div>
+
+  <p style="font-size: 12px; color:#555; margin: 12px 0;">
+    <strong>汇合点</strong>：标到 30-50 条时跑 Track A 规则在历史 trace 上的失败分布，跟人工 binary
+    做混淆矩阵——哪些规则准（保留）、哪些误判（降级）、哪些漏判（补 LLM-judge）。
+  </p>
+
   <div class="pipeline">
     <div class="step s1">
       <div class="step-header"><span class="step-num">1</span><span class="step-title">从 ADB 抽样</span></div>
@@ -248,14 +293,19 @@
       <div class="step-meta">labeling/tools/prepare_pending.py</div>
     </div>
     <div class="step s1">
-      <div class="step-header"><span class="step-num">2</span><span class="step-title">PM 标注（每条 conversation）</span></div>
-      <div class="step-desc">看完整 trace timeline → 选 4 选 1（完成度）+ <strong>必填一句话 observation</strong>。observation 是后续唯一有价值的产出，chip 多选只是辅助。</div>
+      <div class="step-header"><span class="step-num">2A</span><span class="step-title">PM 写规则草案（Track A）</span></div>
+      <div class="step-desc">把"image-edit 该这么做"写成 schema：<code>tool_sequence</code> + <code>must_call_tools</code> + <code>must_not_call</code> + 参数断言。这是 <strong>专家手工测试</strong>，Anthropic 明确认可的合法 Phase 1 起点。</div>
+      <div class="step-meta">参考: docs/proposals/pm-standard-cases.md</div>
+    </div>
+    <div class="step s1">
+      <div class="step-header"><span class="step-num">2B</span><span class="step-title">PM 标真实 trace（Track B）</span></div>
+      <div class="step-desc">看完整 trace timeline → 选 4 选 1（完成度）+ <strong>必填一句话 observation</strong>。重点写 Track A 规则<u>没覆盖</u>的、需要主观判断的失败。</div>
       <div class="step-meta">annotation_tool/server.py · http://localhost:8765</div>
     </div>
     <div class="step s1">
-      <div class="step-header"><span class="step-num">3</span><span class="step-title">数分做 axial coding</span></div>
-      <div class="step-desc">把 100 条 observation 自由文本聚类成 8–15 个 failure mode 类别。每类有明确定义，不是"质量差"这种空话。</div>
-      <div class="step-meta">人工 / 也可以借助 LLM 辅助聚类</div>
+      <div class="step-header"><span class="step-num">3</span><span class="step-title">数分做 axial coding + 校准</span></div>
+      <div class="step-desc">标到 <strong>20-50 条</strong> 时（不是 100，引用 Anthropic）：(a) 把 observation 聚类成 ~10 类 failure mode；(b) 跑 Track A 规则做混淆矩阵；(c) 合并成 v1 taxonomy。</div>
+      <div class="step-meta">人工 + LLM 辅助聚类</div>
     </div>
   </div>
 
@@ -574,6 +624,122 @@ hallucination            <span class="num">8%</span>      <span class="num">11%<
 
 → 决策: claude 在 missing_context_ref 上结构性优于 qwen，不能换</pre>
   </div>
+
+  <h2>工业界做法对照（2026-05 调研）</h2>
+  <p style="margin-bottom: 14px; color:#555; font-size: 13px;">
+    我们这套方法论不是凭空设计的。Anthropic / Cursor / LangChain / Amazon 的公开做法
+    可以验证我们走在正确路径上——尤其在<strong>"专家规则 + 数据观察并行"</strong>和
+    <strong>"小样本起步"</strong>两点上。
+  </p>
+
+  <table style="width: 100%; border-collapse: collapse; font-size: 12px; background: #fff;
+                border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+    <thead style="background: #1a1a2e; color: #fff;">
+      <tr>
+        <th style="padding: 10px; text-align: left;">团队</th>
+        <th style="padding: 10px; text-align: left;">起点（Phase 1）</th>
+        <th style="padding: 10px; text-align: left;">数据来源</th>
+        <th style="padding: 10px; text-align: left;">验证方式</th>
+        <th style="padding: 10px; text-align: left;">起步规模</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr style="border-bottom: 1px solid #eee;">
+        <td style="padding: 10px;"><strong>Anthropic</strong><br>(Claude Code)</td>
+        <td style="padding: 10px;">现有手工测试 + bug tracker</td>
+        <td style="padding: 10px;">真实失败 / dogfooding</td>
+        <td style="padding: 10px;">读 transcripts + LLM-judge 校准</td>
+        <td style="padding: 10px;"><strong>20-50</strong></td>
+      </tr>
+      <tr style="border-bottom: 1px solid #eee;">
+        <td style="padding: 10px;"><strong>Cursor</strong><br>(CursorBench)</td>
+        <td style="padding: 10px;">"Cursor Blame" 反查 commit → agent request</td>
+        <td style="padding: 10px;">内部生产 trace + 防训练污染</td>
+        <td style="padding: 10px;">在线 live traffic + 离线 fixture 双轨</td>
+        <td style="padding: 10px;">每季度 refresh</td>
+      </tr>
+      <tr style="border-bottom: 1px solid #eee;">
+        <td style="padding: 10px;"><strong>LangChain</strong><br>(Deep Agents)</td>
+        <td style="padding: 10px;">每天 dogfooding，错误即 eval</td>
+        <td style="padding: 10px;">真实 + 外部 benchmark + 手写 artisanal</td>
+        <td style="padding: 10px;">"ideal trajectory" 反推 4 个 ratio</td>
+        <td style="padding: 10px;">按行为定义</td>
+      </tr>
+      <tr>
+        <td style="padding: 10px;"><strong>Amazon</strong><br>(AWS agentic systems)</td>
+        <td style="padding: 10px;">golden dataset 从历史日志提取</td>
+        <td style="padding: 10px;">真实日志 + LLM 模拟 persona</td>
+        <td style="padding: 10px;">三层（模型 / 组件 / 结果）+ 强制 HITL</td>
+        <td style="padding: 10px;">规模化优先</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin-top: 24px;">5 个共识（所有团队都做的事）</h3>
+
+  <div class="pipeline">
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">1</span><span class="step-title">专家规则 + 数据观察<strong>并行</strong>，不是串行</span></div>
+      <div class="step-desc">没有任何一家做"等观察出 taxonomy 再写 evaluator"。Anthropic 起步就用 manual checks；Label Studio 明确分工"engineers measure HOW, experts judge WHETHER"。<strong>PM 给的草案就是合法的 Phase 1 起点</strong>。</div>
+    </div>
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">2</span><span class="step-title">20-50 条起步，不是 100</span></div>
+      <div class="step-desc">Anthropic 原话："20-50 simple tasks drawn from real failures is a great start"。不要追求一次到位，evals 是<strong>持续维护的活物</strong>，不是一次性立项。</div>
+    </div>
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">3</span><span class="step-title">真实生产 trace 优于手工 fixture</span></div>
+      <div class="step-desc">Cursor 直接从 commit history 反推；LangChain 把 production error 转 eval。手工编 query 容易脱靶——<strong>fixture 应该从真实 trace 抽，不是 PM 拍脑袋构造</strong>。</div>
+    </div>
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">4</span><span class="step-title">三类 grader 叠加</span></div>
+      <div class="step-desc">代码 assertion（最便宜）→ LLM-as-judge（需校准）→ 人工 spot-check（永远保留）。Anthropic 用 weighted 或 binary 组合；不同任务不同权重。</div>
+    </div>
+    <div class="step s4">
+      <div class="step-header"><span class="step-num">5</span><span class="step-title">读 transcripts 是最后一公里</span></div>
+      <div class="step-desc">Anthropic 原话："we do not take eval scores at face value until someone digs into the details and reads some transcripts"。<strong>单 metric 永远不够</strong>——分数 + 分布 + 具体 trace 三件套缺一不可。</div>
+    </div>
+  </div>
+
+  <h3 style="margin-top: 24px;">Label Studio 的 "Monitor → Review → Report → Ship" 循环</h3>
+
+  <p style="font-size: 13px; color: #555; margin-bottom: 12px;">
+    专门做标注工具的 Label Studio 总结的工业级 agent eval 闭环。我们当前所做的事可以完整套进去：
+  </p>
+
+<pre style="background: #1e2530; color: #d4dae3;">
+┌──────────────┬────────────────────────────────────┬─────────────────┐
+│ 阶段          │ 做什么                              │ 我们对应         │
+├──────────────┼────────────────────────────────────┼─────────────────┤
+│ <span class="str">Monitor</span>      │ 看 production trace + 选样本         │ annotation_tool │
+│              │                                     │ (已上线)         │
+├──────────────┼────────────────────────────────────┼─────────────────┤
+│ <span class="str">Review</span>       │ 专家标 correctness + tag 失败模式    │ PM + Elaine 在做 │
+│              │                                     │ (当前)           │
+├──────────────┼────────────────────────────────────┼─────────────────┤
+│ <span class="str">Report</span>       │ 输出 failure mode ontology + 优先级 │ axial coding +  │
+│              │                                     │ PM 草案合并      │
+│              │                                     │ (待做，1-2 周)   │
+├──────────────┼────────────────────────────────────┼─────────────────┤
+│ <span class="str">Ship</span>         │ 工程改 prompt/工具，跑 paired replay │ 阶段 4           │
+│              │ 看 lift                             │ (待做)           │
+└──────────────┴────────────────────────────────────┴─────────────────┘
+</pre>
+
+  <p style="font-size: 13px; color: #555; margin-top: 12px;">
+    <strong>不要争"专家方法 vs 数据方法"</strong>——是两人协作、不是对立。Engineer 用 trace 数据测系统；
+    Expert（PM）判这条 trace 用户是否满意。两者交叉得出可信的 evaluator。
+  </p>
+
+  <h3 style="margin-top: 24px;">主要参考文献</h3>
+
+  <ul style="font-size: 13px; line-height: 2; color: #444;">
+    <li><a href="https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents" target="_blank">Demystifying evals for AI agents — Anthropic</a>（2026 更新）</li>
+    <li><a href="https://cursor.com/blog/cursorbench" target="_blank">How we compare model quality in Cursor (CursorBench)</a></li>
+    <li><a href="https://www.langchain.com/blog/how-we-build-evals-for-deep-agents" target="_blank">How we build evals for Deep Agents — LangChain</a></li>
+    <li><a href="https://aws.amazon.com/blogs/machine-learning/evaluating-ai-agents-real-world-lessons-from-building-agentic-systems-at-amazon/" target="_blank">Evaluating AI agents: Real-world lessons at Amazon — AWS</a></li>
+    <li><a href="https://labelstud.io/blog/the-last-mile-of-ai-how-domain-experts-turn-traces-into-real-improvements/" target="_blank">The Last Mile of AI: Domain Experts + Traces — Label Studio</a></li>
+    <li><a href="https://hamel.dev/blog/posts/evals-faq/" target="_blank">Evals FAQ — Hamel Husain</a>（基础方法论）</li>
+  </ul>
 
   <h2>这套体系跟 Kai 已有工程的关系</h2>
   <p style="margin-bottom: 14px; color:#555; font-size: 13px;">
