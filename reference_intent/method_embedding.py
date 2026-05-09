@@ -215,6 +215,121 @@ def cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-8))
 
 
+# ============================================================
+# 阈值校准 (data-driven, 不再用拍脑袋的绝对值)
+# ============================================================
+
+def calibrate_thresholds(centroids: dict, provider: str = None) -> dict:
+    """
+    用 anchor 距离分布定阈值。
+
+    返回的阈值来自 PM 100 条 anchor 的真实分布:
+      - intra: anchor X 跟自己 intent centroid 的距离 (~0.85-0.92 一般)
+      - inter: anchor X 跟其他 intent centroid 的距离 (~0.65-0.75)
+
+    阈值定义:
+      high_threshold:  anchor intra p25 (75% anchor 在这值以上 → "稳定归类")
+      low_threshold:   anchor inter p90 (90% 跨类距离都低于这值 → "比跨类还远 = 找不到家")
+      multi_label_ratio: 0.97 (top2/top1 > 这值 = multi-label)
+    """
+    intra_scores = []
+    inter_scores = []
+    for code, queries in ANCHOR_QUERIES.items():
+        if not queries:
+            continue
+        embs = embed_texts(queries, provider=provider)
+        for emb in embs:
+            for c_code, c_vec in centroids.items():
+                if c_code == "non_reference":
+                    continue
+                sim = cosine_sim(emb, c_vec)
+                if c_code == code:
+                    intra_scores.append(sim)
+                else:
+                    inter_scores.append(sim)
+
+    intra = np.array(intra_scores)
+    inter = np.array(inter_scores)
+
+    return {
+        "intra_mean":   float(intra.mean()),
+        "intra_p25":    float(np.percentile(intra, 25)),
+        "intra_p50":    float(np.percentile(intra, 50)),
+        "inter_mean":   float(inter.mean()),
+        "inter_p75":    float(np.percentile(inter, 75)),
+        "inter_p90":    float(np.percentile(inter, 90)),
+        "high_threshold": float(np.percentile(intra, 25)),
+        "low_threshold":  float(np.percentile(inter, 90)),
+        "multi_label_ratio": 0.97,
+    }
+
+
+# ============================================================
+# Multi-label 分类
+# ============================================================
+
+def classify_multi_label(
+    queries_meta: list[dict],
+    centroids: dict,
+    thresholds: dict,
+    provider: str = None,
+    top_k: int = 3,
+) -> list[dict]:
+    """
+    给每条 query 输出 multi-label。
+
+    返回每条:
+      primary_intent       — top-1
+      primary_score
+      secondary_intents    — list of (code, score) where score/top1 >= multi_label_ratio
+                              (除了 primary 之外，离 top1 距离 < 3% 的全部算)
+      conf_level           — high / medium / low (找不到家)
+      is_multi_label       — len(secondary_intents) > 0
+      is_reference         — primary != non_reference
+    """
+    texts = [q["first_query"] for q in queries_meta]
+    embs = embed_texts(texts, provider=provider)
+
+    HIGH = thresholds["high_threshold"]
+    LOW  = thresholds["low_threshold"]
+    RATIO = thresholds["multi_label_ratio"]
+
+    out = []
+    for meta, q_emb in zip(queries_meta, embs):
+        scores = {code: cosine_sim(q_emb, c) for code, c in centroids.items()}
+        sorted_intents = sorted(scores.items(), key=lambda x: -x[1])
+
+        primary, primary_score = sorted_intents[0]
+
+        # multi-label: 除 primary 外 score / primary_score >= RATIO 都算
+        secondaries = []
+        for code, s in sorted_intents[1:top_k + 1]:
+            if code == "non_reference":
+                continue
+            if primary_score > 0 and (s / primary_score) >= RATIO:
+                secondaries.append((code, float(s)))
+
+        is_reference = (primary != "non_reference")
+        if primary_score >= HIGH:
+            conf = "high"
+        elif primary_score >= LOW:
+            conf = "medium"
+        else:
+            conf = "low"
+
+        out.append({
+            **meta,
+            "primary_intent": primary,
+            "primary_score":  float(primary_score),
+            "secondary_intents": secondaries,
+            "is_multi_label": len(secondaries) > 0,
+            "is_reference":   is_reference,
+            "conf_level":     conf,
+            "all_scores":     {k: float(v) for k, v in scores.items()},
+        })
+    return out
+
+
 def classify_query(
     query: str,
     centroids: dict[str, np.ndarray],
