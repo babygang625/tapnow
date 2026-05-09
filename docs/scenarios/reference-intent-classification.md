@@ -1,5 +1,13 @@
 # Reference-Dependent Image Generation 真实分布报告
 
+> ## ⚠️ 已过时 (2026-05-09 下午)
+>
+> Embedding 法表现不如 LLM（41% disagree，绝大多数 LLM 更准）。
+> Kai 用 LLM 全量标发现 PM taxonomy 漏了 I11 叙事/创作驱动（占 13%）。
+> **新报告**：`evals/output/ref_intent_v1/scenario_diagnosis.md`（用 Kai 的 LLM 框架，生成中）
+>
+> 本报告保留作为 embedding 路径的方法论基准。
+
 > 生成: 2026-05-09 15:19  ·  扫: 最近 14 天 / **7596** 条 conversation 的 first_query
 > 模型: gemini-embedding-001 (3072 dim)  ·  分类法: PM 11 类 + non_reference (multi-label)
 

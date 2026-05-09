@@ -1,5 +1,23 @@
 # Reference-Dependent Image Generation 真实分布（给 PM）
 
+> ## ⚠️ 已过时 (2026-05-09 下午)
+>
+> 这份报告基于 **Gemini embedding** 分类，后续验证发现 embedding 法表现不如 LLM:
+>
+> - LLM 试跑 100 条，**41% 跟 embedding 不一致**，且具体看几乎都是 LLM 更准
+> - Kai 用 LLM 全量标的同期数据 (`agent-eval_from_kai/docs/11-scenario-diagnosis-and-iteration.md`) 发现 **PM taxonomy 漏了 I11 叙事/创作驱动**（占 13%），embedding 没识别出来
+> - Embedding 局限：
+>   1. PM anchor 每类只有 10 条教科书 query，不足以定义 robust centroid
+>   2. 真实 query 长、口语、英中混杂——跟 anchor 的"理想形式"差距大
+>   3. 长 prompt 含多意图时 embedding 取平均后语义糊
+>   4. 3072 维下绝对距离被压平，80% query 是 borderline
+>
+> **新报告**：用 Kai 的 LLM 全量标框架（gemini-3.1-flash-lite）跑 14 天数据，跟他 7 天结果对照——产出在 `evals/output/ref_intent_v1/scenario_diagnosis.md`（生成中）。
+>
+> **以下分布数据保留作为 embedding 法基准对照，但不要当作真实分布的最终结论**。
+
+---
+
 > 数据：最近 14 天 7596 条 conversation 的 first_query
 > 方法：Gemini-embedding-001 (3072 维) + PM 11 类 anchor (PM 草案 06-reference-intent-taxonomy.md)
 > 模型：multi-label 分类（一条 query 可同时归到多个 intent）
