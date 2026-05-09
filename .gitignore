@@ -33,3 +33,7 @@ annotation_tool/.lark_config.json
 
 # Jupyter checkpoints
 **/.ipynb_checkpoints/
+
+# Google Cloud service account 私钥（永远别 commit）
+reference_intent/config.json
+reference_intent/data/
