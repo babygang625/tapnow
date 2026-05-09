@@ -27,15 +27,21 @@ REPO_ROOT = HERE.parent
 sys.path.insert(0, str(REPO_ROOT / "annotation_tool"))
 sys.path.insert(0, str(HERE))
 
-import db as annot_db
 from signals import classify_intent_failure
 
 OUT_DIR = REPO_ROOT / "docs" / "scenarios"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def load_recent_conversations(cutoff_days: int = 14) -> list[dict]:
-    """加载最近 N 天所有 conversation（不限场景，因为意图识别失败可能被误标了场景）"""
+# ============================================================
+# 数据源 1: SQLite 抽样池（备用）
+# ============================================================
+
+def load_recent_from_sqlite(cutoff_days: int = 14) -> list[dict]:
+    """从 SQLite conversations 表加载最近 N 天的样本（受抽样池上限影响）"""
+    sys.path.insert(0, str(REPO_ROOT / "annotation_tool"))
+    import db as annot_db
+
     convs = annot_db.list_conversations(sample_tag="default")
     if cutoff_days <= 0:
         return convs
@@ -53,13 +59,83 @@ def load_recent_conversations(cutoff_days: int = 14) -> list[dict]:
     return out
 
 
+# ============================================================
+# 数据源 2: ADB 全量（推荐 — recall 任务专用）
+# ============================================================
+
+def load_recent_from_adb(cutoff_days: int = 14, limit: int = 50000) -> list[dict]:
+    """直接从 ADB 拉最近 N 天全量 runs，按 conversation 聚合。
+
+    不走抽样池，避免 recall 因配额漏掉低频严重案例。
+    跑完一次约 5-15 分钟（取决于 ADB 网络）。
+    """
+    sys.path.insert(0, str(REPO_ROOT / "adb_tools"))
+    sys.path.insert(0, str(REPO_ROOT / "evals"))
+    sys.path.insert(0, str(REPO_ROOT / "labeling" / "tools"))
+
+    print(f">>> 从 ADB 拉最近 {cutoff_days} 天 runs（limit={limit}）...")
+    from prepare_pending import fetch_conversations, aggregate_conversations
+
+    rows = fetch_conversations(days=cutoff_days, limit=limit)
+    print(f"    拉到 {len(rows)} 条 raw runs，开始按 conversation 聚合...")
+    convs_raw = aggregate_conversations(rows)
+    print(f"    聚合后 {len(convs_raw)} 条 conversation")
+
+    # 转成跟 SQLite 一致的 {conversation_id, data: {...}} 格式给下游用
+    out = []
+    for c in convs_raw:
+        cw = c.get("conversation_window") or {}
+        out.append({
+            "conversation_id": c["conversation_id"],
+            "data": {
+                "canvas_id":          c.get("canvas_id"),
+                "user_id":            c.get("user_id"),
+                "org_id":             c.get("org_id"),
+                "primary_model":      c.get("primary_model"),
+                "primary_model_full": c.get("primary_model_full"),
+                "scenario":           c.get("scenario_hint"),
+                "OSM": {"O": c.get("_O"), "S": c.get("_S"), "M": c.get("_M")},
+                "all_queries":        c.get("queries") or [],
+                "all_tools_called":   c.get("all_tools") or [],
+                "statuses_per_run":   c.get("statuses") or [],
+                "has_abandoned":      c.get("has_abandoned"),
+                "has_failed":         c.get("has_failed"),
+                "difficulty_hint":    c.get("difficulty_hint"),
+                "first_query":        (c.get("queries") or [""])[0] if c.get("queries") else "",
+                "first_query_at":     cw.get("first_query_at"),
+                "n_runs":             cw.get("total_runs"),
+                "duration_s":         cw.get("total_duration_s"),
+                "cost_usd":           cw.get("total_cost_usd"),
+            },
+        })
+    return out
+
+
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(
+        description="意图识别失败召回（轨道 B）",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+示例:
+  python recall_track_b.py                              # 默认 ADB 全量, 14 天
+  python recall_track_b.py --cutoff-days 7              # 最近 7 天
+  python recall_track_b.py --source sqlite              # 走抽样池（快但漏召回）
+  python recall_track_b.py --limit 100000               # 加大 ADB 拉取上限
+""",
+    )
     ap.add_argument("--cutoff-days", type=int, default=14)
+    ap.add_argument("--source", choices=["adb", "sqlite"], default="adb",
+                    help="adb=全量扫（推荐, recall 用）；sqlite=抽样池（受 cap 限制）")
+    ap.add_argument("--limit", type=int, default=50000,
+                    help="ADB 拉取上限，仅 --source adb 有效")
     args = ap.parse_args()
 
-    convs = load_recent_conversations(args.cutoff_days)
-    print(f">>> 扫 {len(convs)} 条 conversation (最近 {args.cutoff_days} 天)")
+    if args.source == "adb":
+        convs = load_recent_from_adb(args.cutoff_days, args.limit)
+    else:
+        convs = load_recent_from_sqlite(args.cutoff_days)
+
+    print(f">>> 扫 {len(convs)} 条 conversation (最近 {args.cutoff_days} 天, 数据源={args.source})")
 
     candidates = []
     by_scenario = Counter()
@@ -89,7 +165,8 @@ def main():
         "# 意图理解失败召回（轨道 B）",
         "",
         f"> 生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M')}  ·  "
-        f"扫描范围: 最近 {args.cutoff_days} 天 / {len(convs)} 条 conversation  ·  "
+        f"扫描范围: 最近 {args.cutoff_days} 天 / {len(convs)} 条 conversation"
+        f" (源: **{args.source}**" + ("，全量" if args.source == "adb" else "，抽样池") + ")  ·  "
         f"多轮 conversation: {multiturn_total} 条",
         "",
         "## TL;DR",
