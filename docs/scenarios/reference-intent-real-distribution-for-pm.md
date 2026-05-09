@@ -18,13 +18,13 @@
 
 ## 1. 真实流量分布（vs 你的草案设计）
 
-| Rank | Intent | 真实占比 | PM 草案有 case 吗 | 你 case 1+2 设计针对的吗 |
+| Rank | Intent | 真实占比 | PM 草案有 case 吗 | 你 草案两条 fixture（multi_ref + local_edit） 设计针对的吗 |
 |---|---|---|---|---|
 | 1 | **分镜延展** (I08) | **34.1%** | ✅ I08 有定义 | ❌ |
 | 2 | **主体一致性** (I03) | **18.9%** | ✅ I03 有定义 | ❌ |
 | 3 | 纯理解 (I10) | 14.1% | ✅ I10 有定义 | ❌ |
-| 4 | 多图合成 (I02) | 7.1% | ✅ I02 + case 1 ✓ | ✅ |
-| 5 | 局部改图 (I01) | 6.4% | ✅ I01 + case 2 ✓ | ✅ |
+| 4 | 多图合成 (I02) | 7.1% | ✅ I02 + 草案 case ✓ | ✅ (`image_composition_two_refs_banana_pro_4x`) |
+| 5 | 局部改图 (I01) | 6.4% | ✅ I01 + 草案 case ✓ | ✅ (`image_revision_style_color_single_ref`) |
 | 6 | 风格迁移 (I04) | 5.1% | ✅ | ❌ |
 | 7 | 修复增强 (I09) | 3.8% | ✅ | ❌ |
 | 8 | 背景替换 (I05) | 3.8% | ✅ | ❌ |
@@ -35,7 +35,7 @@
 
 **直接观察**：
 
-- 你的 standard_case_drafts.md 里 case 1+2 覆盖的真实流量 ≈ 13.5% (6.4% + 7.1%)
+- 你的 standard_case_drafts.md 里 草案两条 fixture（multi_ref + local_edit） 覆盖的真实流量 ≈ 13.5% (6.4% + 7.1%)
 - **未被 case 覆盖的 86.5%** 大头是分镜（34%）和主体一致（19%）—— 加起来 53% 流量
 - 现有标注口径如果只评 "image-edit"，会**漏过半数真实 image 任务**
 
@@ -43,7 +43,7 @@
 
 1. **P0**：补 I08（分镜延展）+ I03（主体一致）的 case 草案 — 覆盖 53% 流量
 2. **P1**：补 I10（纯理解）case — 14% 流量，且评估重点跟生图完全不同（不该过早调 gen_image）
-3. **P2**：现有 case 1+2 保留作为局部改图 / 多图合成的 reference
+3. **P2**：现有 草案两条 fixture（multi_ref + local_edit） 保留作为局部改图 / 多图合成的 reference
 
 ---
 
@@ -111,7 +111,7 @@
 
 1. **优先补 I08（分镜延展）+ I03（主体一致）的 case 草案** — 覆盖 53% 流量但没 case
 2. **写 multi-label 标注口径** — 现有 SCHEMA.yaml 是单标签，需要扩
-3. **更新 standard_case_drafts.md 第二节**——明确"case 1+2 只覆盖 13.5% 流量，分镜 / 主体一致 case 待补"
+3. **更新 standard_case_drafts.md 第二节**——明确"草案两条 fixture（multi_ref + local_edit） 只覆盖 13.5% 流量，分镜 / 主体一致 case 待补"
 4. **重新评估 evaluation 优先级**：
    - 当前 OSM 把所有 reference 都当 image-edit 评 → 需要拆 → 每个 intent 单独评
 
