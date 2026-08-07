@@ -1,4 +1,0 @@
-flask>=2.3
-requests>=2.28
-# ADB / render_trace 的依赖（pandas / mysql 等）由 kai/elaine 工程间接引入。
-# 同步到飞书需要 lark-cli（按 lark 官方文档单独安装），不通过 pip。
